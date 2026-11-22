@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <algorithm>
 #include <vector>
 
 #include <p3d/utility.hpp>
@@ -37,7 +38,19 @@
 #include <render/Culling/SpatialTreeIter.h>
 #include <render/Culling/SpatialTree.h>
 #include <render/Culling/SpatialNode.h>
+#include <render/Culling/SphereSP.h>
+#include <render/Culling/BoxPts.h>
 #include <render/DSG/FenceEntityDSG.h>
+#include <meta/triggervolumetracker.h>
+#include <meta/triggervolume.h>
+#include <meta/recttriggervolume.h>
+#include <meta/spheretriggervolume.h>
+#include <meta/triggerlocator.h>
+#include <meta/locator.h>
+#include <meta/locatortypes.h>
+#include <meta/occlusionlocator.h>
+#include <meta/eventlocator.h>
+#include <meta/zoneeventlocator.h>
 
 #include "draw.h"
 #include "gui.h"
@@ -231,6 +244,30 @@ void AddAABB(const Vec3& min, const Vec3& max, uint32_t color, bool depthTest) {
 
 void AddBox(const Vec3& center, const Vec3& halfExtents, uint32_t color, bool depthTest) {
     AddAABB(center - halfExtents, center + halfExtents, color, depthTest);
+}
+
+void AddOBB(const Vec3& center, const Vec3& axisX, const Vec3& axisY, const Vec3& axisZ, const Vec3& halfExtents, uint32_t color, bool depthTest) {
+    Vec3 ax = axisX * halfExtents.x;
+    Vec3 ay = axisY * halfExtents.y;
+    Vec3 az = axisZ * halfExtents.z;
+
+    Vec3 c[8] = {
+        center - ax - ay - az,
+        center + ax - ay - az,
+        center + ax - ay + az,
+        center - ax - ay + az,
+        center - ax + ay - az,
+        center + ax + ay - az,
+        center + ax + ay + az,
+        center - ax + ay + az,
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        int next = (i + 1) & 3;
+        AddLine(c[i],     c[next],     color, depthTest);
+        AddLine(c[i + 4], c[next + 4], color, depthTest);
+        AddLine(c[i],     c[i + 4],    color, depthTest);
+    }
 }
 
 void AddRectXZ(float minX, float minZ, float maxX, float maxZ, float y, uint32_t color, bool depthTest) {
@@ -515,6 +552,7 @@ static void SetupDebugRenderState(IDirect3DDevice8* dev) {
 }
 
 void Flush() {
+    if (Gui::g_DrawTriggerVolumes)     DrawTriggerVolumes();
     if (Gui::g_DrawCoinSingularity)    DrawCoinSingularity();
     if (Gui::g_DrawHudMapSingularity)  DrawHudMapSingularity();
     if (Gui::g_DrawCameraAlignment)    DrawCameraAlignmentSingularities();
@@ -547,7 +585,7 @@ void Flush() {
     }
 
     if (s_linesOverlay.size() >= 2) {
-        dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+        dev->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
         dev->DrawPrimitiveUP(D3DPT_LINELIST,
             static_cast<UINT>(s_linesOverlay.size() / 2),
             s_linesOverlay.data(), sizeof(Vertex3D));
@@ -615,7 +653,7 @@ void AddFencesSpatialTree(const SpatialTree* tree) {
 void AddFence(const FenceEntityDSG* fence, bool active, bool overflow) {
     if (!fence) return;
 
-    uint32_t color = overflow ? Color::Green : active ? Color::Red : Color::White;
+    uint32_t color = overflow ? Color::Green : active ? Color::DarkRed : Color::White;
     Vec3 start{ fence->mStartPoint.x, 0.f, fence->mStartPoint.z };
     Vec3 end{ fence->mEndPoint.x, 0.f, fence->mEndPoint.z };
     AddLine(start, end, color, false);
@@ -690,8 +728,56 @@ void DrawAllNodes(const WorldScene* ws) {
         AddCircle(Vec3{ camPos.x, 0.f, camPos.z }, std::sqrt(4000.0f), Color::Orange, 16, false);
     }
 
-    // B. Classify and draw all spatial tree nodes in pre-order.
+    // B. Gather actively tracked OcclusionLocators so we can detect STALE msFilterInvisible marks.
+    std::vector<OcclusionLocator*> activeOccLocs;
+    if (TriggerVolumeTracker* tvt = TriggerVolumeTracker::GetInstance()) {
+        unsigned int trigCount = tvt->GetNumTriggers();
+        for (unsigned int t = 0; t < trigCount; ++t) {
+            TriggerVolume* tv = tvt->GetTrigger(t);
+            if (!tv || !tv->IsPlayerTracking(0)) continue;
+            TriggerLocator* tloc = tv->GetLocator();
+            if (tloc && tloc->GetDataType() == LocatorType::OCCLUSION) {
+                activeOccLocs.push_back(static_cast<OcclusionLocator*>(tloc));
+            }
+        }
+    }
+
+    auto isOwnedByActiveOccluder = [&](const Bounds3f& bounds) -> bool {
+        for (OcclusionLocator* occLoc : activeOccLocs) {
+            int numOcc = static_cast<int>(occLoc->GetNumOccTriggers());
+            int total = static_cast<int>(occLoc->GetNumTriggers());
+            int stop = (numOcc + 1 < total) ? (numOcc + 1) : total;
+            for (int sub = 1; sub < stop; ++sub) {
+                TriggerVolume* subVol = occLoc->GetTriggerVolume(sub);
+                if (!subVol) continue;
+                if (subVol->GetType() == TriggerVolume::SPHERE) {
+                    rmt::Sphere s;
+                    subVol->GetBoundingSphere(&s);
+                    SphereSP occSphere;
+                    occSphere.SetTo(s.centre, s.radius);
+                    if (occSphere.CompareToXZ(bounds.mMin) <= 0.0f &&
+                        occSphere.CompareToXZ(bounds.mMax) <= 0.0f) {
+                        return true;
+                    }
+                } else {
+                    rmt::Box3D b;
+                    subVol->GetBoundingBox(&b);
+                    BoxPts occBox;
+                    occBox.mBounds.mMin.SetTo(b.low);
+                    occBox.mBounds.mMax.SetTo(b.high);
+                    if (occBox.CompareToXZ(bounds.mMin) <= 0.0f &&
+                        occBox.CompareToXZ(bounds.mMax) <= 0.0f) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
+    // C. Classify and draw all spatial tree nodes in pre-order.
     int occludedSubtreeEnd = -1;
+    int staleSubtreeEnd = -1;
     Vector3f sphereCenter(viewSphereCenter.x, viewSphereCenter.y, viewSphereCenter.z);
 
     for (int i = 0; i < nodeCount; ++i) {
@@ -699,25 +785,33 @@ void DrawAllNodes(const WorldScene* ws) {
         const tMark mark = ws->mStaticTreeWalker.mNodeMarks.mpData[i];
         const SpatialNode& node = binNode.mData;
 
+        Bounds3f bounds = node.mBBox.mBounds;
         const bool isOccludedRoot = (mark & SpatialTreeIter::msFilterInvisible) != 0;
+        bool isStaleRoot = false;
         if (isOccludedRoot) {
             int subEnd = i + binNode.GetSubTreeSize();
             if (subEnd >= nodeCount) subEnd = nodeCount - 1;
             if (subEnd > occludedSubtreeEnd) occludedSubtreeEnd = subEnd;
+            isStaleRoot = !isOwnedByActiveOccluder(bounds);
+            if (isStaleRoot && subEnd > staleSubtreeEnd) staleSubtreeEnd = subEnd;
         }
         const bool isInOccludedSubtree = (i <= occludedSubtreeEnd);
+        const bool isInStaleSubtree = (i <= staleSubtreeEnd);
         const bool isAlwaysVis = (mark & SpatialTreeIter::msFilterVisible) != 0;
         const bool isCamMarked = (mark & WorldScene::msVisible0) != 0;
 
-        Bounds3f bounds = node.mBBox.mBounds;
         const bool intersectsViewSphere = bounds.IntersectsSphere(sphereCenter, viewSphereRadius);
         const int numRenderables = CountNodeRenderables(node);
 
         uint32_t color = Color::DarkGrey;
-        if (isOccludedRoot)
+        if (isStaleRoot)
+            color = Color::Red;
+        else if (isInStaleSubtree)
+            color = Color::Orange;
+        else if (isOccludedRoot)
             color = Color::Magenta;
         else if (isInOccludedSubtree)
-            color = Color::Red;
+            color = RGBA(220, 40, 120, 220);
         else if (isAlwaysVis)
             color = Color::Cyan;
         else if (isCamMarked && !intersectsViewSphere)
@@ -734,6 +828,14 @@ void DrawAllNodes(const WorldScene* ws) {
         const auto& min = reinterpret_cast<const Vec3&>(node.mBBox.mBounds.mMin);
         const auto& max = reinterpret_cast<const Vec3&>(node.mBBox.mBounds.mMax);
 
+        if (isStaleRoot) {
+            AddRectXZ(min.x, min.z, max.x, max.z, 0.f, Color::Red, false);
+            AddLine(Vec3{ min.x, 0.f, min.z }, Vec3{ max.x, 0.f, max.z }, Color::Red, false);
+            AddLine(Vec3{ min.x, 0.f, max.z }, Vec3{ max.x, 0.f, min.z }, Color::Red, false);
+            Vec3 mid{ (min.x + max.x) * 0.5f, 0.f, (min.z + max.z) * 0.5f };
+            AddLine(mid, Vec3{ mid.x, 40.f, mid.z }, Color::Red, false);
+        }
+
         if (axis == X) {
             AddLine(Vec3{ pos, 0.f, min.z }, Vec3{ pos, 0.f, max.z }, color, false);
         } else if (axis == Z) {
@@ -743,15 +845,16 @@ void DrawAllNodes(const WorldScene* ws) {
             mid.y = 0.f;
             AddPlus(mid, 0.f, 2.f, color, false);
 
-            if ((isCamMarked || isAlwaysVis) && numRenderables > 0) {
+            if ((isCamMarked || isAlwaysVis || isInStaleSubtree) && numRenderables > 0) {
                 const float inset = 0.5f;
                 if (max.x - min.x > inset * 2.f && max.z - min.z > inset * 2.f) {
                     AddRectXZ(min.x + inset, min.z + inset, max.x - inset, max.z - inset, 0.f, color, false);
                 }
             }
             if (isInOccludedSubtree) {
-                AddLine(Vec3{ mid.x - 1.5f, 0.f, mid.z - 1.5f }, Vec3{ mid.x + 1.5f, 0.f, mid.z + 1.5f }, Color::Red, false);
-                AddLine(Vec3{ mid.x - 1.5f, 0.f, mid.z + 1.5f }, Vec3{ mid.x + 1.5f, 0.f, mid.z - 1.5f }, Color::Red, false);
+                uint32_t xCol = isInStaleSubtree ? Color::Red : Color::Magenta;
+                AddLine(Vec3{ mid.x - 1.5f, 0.f, mid.z - 1.5f }, Vec3{ mid.x + 1.5f, 0.f, mid.z + 1.5f }, xCol, false);
+                AddLine(Vec3{ mid.x - 1.5f, 0.f, mid.z + 1.5f }, Vec3{ mid.x + 1.5f, 0.f, mid.z - 1.5f }, xCol, false);
             }
         }
 
@@ -812,6 +915,200 @@ static uint32_t DepthRegimeColor(float camZ, float nearPlane) {
     return Color::Green;
 }
 
+static uint32_t LocatorTypeColor(int typeIdx, bool isActive, bool isTracking) {
+    if (isTracking) return Color::Lime;
+    uint32_t base = Color::LightGrey;
+    switch (typeIdx) {
+        case LocatorType::EVENT:             base = Color::Orange; break;
+        case LocatorType::SCRIPT:            base = Color::Purple; break;
+        case LocatorType::GENERIC:           base = Color::White; break;
+        case LocatorType::CAR_START:         base = Color::Green; break;
+        case LocatorType::SPLINE:            base = Color::Blue; break;
+        case LocatorType::DYNAMIC_ZONE:      base = Color::Cyan; break;
+        case LocatorType::OCCLUSION:         base = Color::Yellow; break;
+        case LocatorType::INTERIOR_ENTRANCE: base = Color::Magenta; break;
+        case LocatorType::DIRECTIONAL:       base = RGBA(180, 220, 255, 255); break;
+        case LocatorType::ACTION:            base = RGBA(255, 200, 120, 255); break;
+        case LocatorType::FOV:               base = RGBA(100, 180, 255, 255); break;
+        case LocatorType::BREAKABLE_CAMERA:  base = RGBA(120, 140, 255, 255); break;
+        case LocatorType::STATIC_CAMERA:     base = RGBA(80, 120, 255, 255); break;
+        case LocatorType::PED_GROUP:         base = RGBA(190, 255, 190, 255); break;
+        case LocatorType::COIN:              base = RGBA(255, 230, 80, 255); break;
+        case LocatorType::SPAWN_POINT:       base = RGBA(80, 255, 160, 255); break;
+        default:                             base = Color::Grey; break; // NULL locator ambient trigger
+    }
+    if (!isActive) {
+        uint8_t r = static_cast<uint8_t>(((base >> 16) & 0xFF) / 2);
+        uint8_t g = static_cast<uint8_t>(((base >>  8) & 0xFF) / 2);
+        uint8_t b = static_cast<uint8_t>(( base        & 0xFF) / 2);
+        return RGBA(r, g, b, 130);
+    }
+    return base;
+}
+
+static void DrawTriggerVolumeShape(TriggerVolume* vol, uint32_t color, bool depthTest) {
+    if (!vol) return;
+    if (vol->GetType() == TriggerVolume::SPHERE) {
+        SphereTriggerVolume* sph = static_cast<SphereTriggerVolume*>(vol);
+        Vec3 c = ToVec3(sph->GetPosition());
+        float r = sph->GetSphereRadius();
+        AddSphere(c, r, color, 18, depthTest);
+    } else {
+        RectTriggerVolume* rect = static_cast<RectTriggerVolume*>(vol);
+        Vec3 c = ToVec3(rect->GetPosition());
+        Vec3 ax = ToVec3(rect->GetAxisX());
+        Vec3 ay = ToVec3(rect->GetAxisY());
+        Vec3 az = ToVec3(rect->GetAxisZ());
+        Vec3 ext{ rect->GetExtentX(), rect->GetExtentY(), rect->GetExtentZ() };
+        AddOBB(c, ax, ay, az, ext, color, depthTest);
+    }
+}
+
+void DrawTriggerVolumes() {
+    TriggerVolumeTracker* tvt = TriggerVolumeTracker::GetInstance();
+    if (!tvt || tvt->mTriggerCount == 0) return;
+
+    rmt::Vector avatarPosRmt(0.0f, 0.0f, 0.0f);
+    bool hasAvatar = GetPlayerAvatarPos(avatarPosRmt);
+    Vec3 avatarPos = ToVec3(avatarPosRmt);
+    const bool depthTest = Gui::g_DrawTriggerDepthTest;
+    const float maxDistSq = (Gui::g_TriggerMaxDrawDist > 0.0f)
+        ? (Gui::g_TriggerMaxDrawDist * Gui::g_TriggerMaxDrawDist)
+        : 0.0f;
+
+    struct SortedTriggerRef {
+        int typeIdx;
+        unsigned int rawIndex;
+        TriggerVolume* vol;
+        TriggerLocator* loc;
+        bool isActive;
+        bool isTracking;
+    };
+    std::vector<SortedTriggerRef> sorted;
+    sorted.reserve(tvt->mTriggerCount);
+
+    for (unsigned int i = 0; i < tvt->mTriggerCount; ++i) {
+        TriggerVolume* vol = tvt->mTriggerVolumes[i];
+        if (!vol) continue;
+        TriggerLocator* loc = vol->GetLocator();
+        int typeIdx = loc ? static_cast<int>(loc->GetDataType()) : 16;
+        if (typeIdx < 0 || typeIdx > 16) typeIdx = 16;
+
+        bool isActive = !loc || loc->GetFlag(Locator::ACTIVE);
+        bool isTracking = vol->IsPlayerTracking(0);
+        sorted.push_back({ typeIdx, i, vol, loc, isActive, isTracking });
+    }
+
+    std::sort(sorted.begin(), sorted.end(), [](const SortedTriggerRef& a, const SortedTriggerRef& b) {
+        if (a.typeIdx != b.typeIdx) return a.typeIdx < b.typeIdx;
+        return a.rawIndex < b.rawIndex;
+    });
+
+    for (const SortedTriggerRef& item : sorted) {
+        if (!Gui::g_DrawLocatorTypes[item.typeIdx]) continue;
+        const bool isSelected = (static_cast<int>(item.rawIndex) == Gui::g_SelectedTriggerIndex);
+        if (!isSelected && !item.isTracking) {
+            if (item.isActive && !Gui::g_DrawActiveTriggers) continue;
+            if (!item.isActive && !Gui::g_DrawInactiveTriggers) continue;
+        }
+
+        Vec3 pos = ToVec3(item.vol->GetPosition());
+        if (!isSelected && !item.isTracking && item.typeIdx != LocatorType::OCCLUSION &&
+            hasAvatar && maxDistSq > 0.0f) {
+            rmt::Sphere bs;
+            item.vol->GetBoundingSphere(&bs);
+            Vec3 d = pos - avatarPos;
+            float effDist = maxDistSq + bs.radius * bs.radius + 2.0f * bs.radius * Gui::g_TriggerMaxDrawDist;
+            if (LengthSq(d) > effDist) continue;
+        }
+
+        uint32_t col = isSelected ? Color::White : LocatorTypeColor(item.typeIdx, item.isActive, item.isTracking);
+        DrawTriggerVolumeShape(item.vol, col, depthTest);
+
+        if (item.isTracking && hasAvatar) {
+            AddLine(avatarPos, pos, Color::Lime, false);
+            AddCross(pos, 0.6f, Color::Lime, false);
+        } else if (isSelected) {
+            AddLine(pos, Vec3{ pos.x, pos.y + 35.0f, pos.z }, Color::White, false);
+            AddCross(pos, 0.8f, Color::White, false);
+            if (hasAvatar) {
+                AddArrow(avatarPos, pos, 0.8f, Color::White, false);
+            }
+        }
+
+        // For OcclusionLocators, draw child occluder (1..numOcc) & visibler (numOcc+1..N-1) volumes.
+        if (item.typeIdx == LocatorType::OCCLUSION && item.loc && Gui::g_DrawOcclusionSubVolumes) {
+            OcclusionLocator* occLoc = static_cast<OcclusionLocator*>(item.loc);
+            int numOcc = static_cast<int>(occLoc->GetNumOccTriggers());
+            int total = static_cast<int>(occLoc->GetNumTriggers());
+            for (int sub = 1; sub < total; ++sub) {
+                TriggerVolume* subVol = occLoc->GetTriggerVolume(sub);
+                if (!subVol) continue;
+                bool isOccluder = (sub <= numOcc);
+                uint32_t subCol = isOccluder
+                    ? (item.isTracking ? Color::Red : Color::Magenta)
+                    : (item.isTracking ? Color::Cyan : RGBA(40, 180, 220, 180));
+
+                DrawTriggerVolumeShape(subVol, subCol, depthTest);
+
+                // Show exact axis-aligned XZ footprint used by RenderManager::HandleEvent -> MarkSubTrees.
+                if (subVol->GetType() == TriggerVolume::SPHERE) {
+                    rmt::Sphere bs;
+                    subVol->GetBoundingSphere(&bs);
+                    AddCircle(Vec3{ bs.centre.x, 0.0f, bs.centre.z }, bs.radius, subCol, 24, false);
+                } else {
+                    rmt::Box3D bb;
+                    subVol->GetBoundingBox(&bb);
+                    AddRectXZ(bb.low.x, bb.low.z, bb.high.x, bb.high.z, 0.0f, subCol, false);
+                }
+
+                Vec3 subPos = ToVec3(subVol->GetPosition());
+                AddArrow(pos, subPos, 0.6f, isSelected ? Color::White : subCol, false);
+            }
+        }
+    }
+}
+
+static void AddCheckCollectionOctagon(const Vec3& center, float yOffset, float mult, uint32_t color, bool depthTest) {
+    float r = 2.25f * mult;
+    float inner = (2.25f * (4.0f / 3.0f)) * mult;
+    float c = inner - r; // octagon corner offset where |x| + |z| == inner
+    float y = center.y + yOffset;
+    Vec3 oct[8] = {
+        { center.x + r, y, center.z + c },
+        { center.x + c, y, center.z + r },
+        { center.x - c, y, center.z + r },
+        { center.x - r, y, center.z + c },
+        { center.x - r, y, center.z - c },
+        { center.x - c, y, center.z - r },
+        { center.x + c, y, center.z - r },
+        { center.x + r, y, center.z - c },
+    };
+    for (int k = 0; k < 8; ++k) {
+        AddLine(oct[k], oct[(k + 1) & 7], color, depthTest);
+    }
+}
+
+static void AddCheckCollectionVolume(const Vec3& center, float mult, uint32_t colorXZ, uint32_t colorY, bool depthTest) {
+    const float yRange = 2.25f; // CheckCollection: |y - avatar.y| < RANGE (no multiplier on Y)
+    AddCheckCollectionOctagon(center,  yRange, mult, colorY, depthTest);
+    AddCheckCollectionOctagon(center,  0.0f,   mult, colorXZ, depthTest);
+    AddCheckCollectionOctagon(center, -yRange, mult, colorY, depthTest);
+
+    float r = 2.25f * mult;
+    float c = ((2.25f * (4.0f / 3.0f)) * mult) - r;
+    Vec3 corners[4] = {
+        { center.x + r, 0.0f, center.z + c },
+        { center.x - c, 0.0f, center.z + r },
+        { center.x - r, 0.0f, center.z - c },
+        { center.x + c, 0.0f, center.z - r },
+    };
+    for (int k = 0; k < 4; ++k) {
+        AddLine(Vec3{ corners[k].x, center.y - yRange, corners[k].z },
+                Vec3{ corners[k].x, center.y + yRange, corners[k].z }, colorY, depthTest);
+    }
+}
+
 void DrawCoinSingularity() {
     tCamera* camera = GetActivePlayerCamera();
     if (!camera && p3d::context && p3d::context->GetView()) {
@@ -832,7 +1129,13 @@ void DrawCoinSingularity() {
     Vec3 planeCenter = camPos;
     rmt::Vector avatarPosRmt(0.0f, 0.0f, 0.0f);
     bool hasAvatar = GetPlayerAvatarPos(avatarPosRmt);
+    bool isInCar = false;
+    float rangeMult = 1.0f;
     if (hasAvatar) {
+        Avatar* av = GetAvatarManager()->GetAvatarForPlayer(0);
+        isInCar = av && av->IsInCar();
+        rangeMult = isInCar ? 2.25f : 1.0f;
+
         Vec3 avatarPos = ToVec3(avatarPosRmt);
         rmt::Vector avatarCam;
         camera->WorldToCamera(avatarPosRmt, &avatarCam);
@@ -845,12 +1148,17 @@ void DrawCoinSingularity() {
         AddCross(projOnZeroPlane, 0.2f, Color::Yellow, false);
         AddCross(avatarPos, 0.3f, depthColor, false);
 
-        // Draw CoinManager::CheckCollection L1/Linf octagon around the avatar.
-        bool isInCar = GetAvatarManager()->GetAvatarForPlayer(0)->IsInCar();
-        float mult = isInCar ? 2.25f : 1.0f;
-        float r = 2.25f * mult;
-        float inner = (2.25f * (4.0f / 3.0f)) * mult;
-        float c = inner - r; // octagon corner offset where x + z == inner
+        // Expected coin landing point (~avatar.y + 0.6) right before CS_Collected -> WorldToView.
+        Vec3 landingPos{ avatarPos.x, avatarPos.y + 0.6f, avatarPos.z };
+        rmt::Vector landingCam;
+        camera->WorldToCamera(rmt::Vector(landingPos.x, landingPos.y, landingPos.z), &landingCam);
+        AddCross(landingPos, 0.18f, DepthRegimeColor(landingCam.z, nearPlane), false);
+        AddLine(avatarPos, landingPos, Color::White, false);
+
+        // CheckCollection L1/Linf octagon around the avatar + z_cam = 0 plane intersections.
+        AddCheckCollectionOctagon(avatarPos, 0.0f, rangeMult, Color::Lime, false);
+        float r = 2.25f * rangeMult;
+        float c = ((2.25f * (4.0f / 3.0f)) * rangeMult) - r;
         Vec3 oct[8] = {
             { avatarPos.x + r, avatarPos.y, avatarPos.z + c },
             { avatarPos.x + c, avatarPos.y, avatarPos.z + r },
@@ -864,17 +1172,13 @@ void DrawCoinSingularity() {
         for (int k = 0; k < 8; ++k) {
             const Vec3& a = oct[k];
             const Vec3& b = oct[(k + 1) & 7];
-            AddLine(a, b, Color::Lime, false);
-
-            // Highlight intersections of the collection octagon with the z_cam = 0 plane.
             float da = Dot(a - camPos, camFwd);
             float db = Dot(b - camPos, camFwd);
             if ((da <= 0.0f && db >= 0.0f) || (da >= 0.0f && db <= 0.0f)) {
                 float denom = da - db;
                 if (std::fabs(denom) > 1e-6f) {
                     float t = da / denom;
-                    Vec3 hit = a + (b - a) * t;
-                    AddCross(hit, 0.25f, Color::Red, false);
+                    AddCross(a + (b - a) * t, 0.25f, Color::Red, false);
                 }
             }
         }
@@ -885,65 +1189,112 @@ void DrawCoinSingularity() {
     AddPlaneGrid(planeCenter + camFwd * nearPlane, camRight, camUp, 3.0f, 2.25f, 4, Color::Orange, RGBA(140, 80, 0, 140), false);
     AddLine(planeCenter, planeCenter + camFwd * nearPlane, Color::Orange, false);
 
-    // Visualize active world coins and their depth to z_cam = 0.
-    CoinManager* cm = nullptr;
-    // Safe read when CoinManager singleton exists (CoinManager::GetInstance asserts if null, check gameplay).
-    if (GetAvatarManager() && GetAvatarManager()->GetAvatarForPlayer(0)) {
-        // CoinManager is created during Game::Init before world rendering.
-        cm = CoinManager::GetInstance();
-    }
-    if (cm && cm->mActiveCoins) {
-        for (int i = 0; i < 200; ++i) {
-            const CoinManager::ActiveCoin& c = cm->mActiveCoins[i];
-            if (c.State == CoinManager::CS_Inactive) continue;
+    // Visualize ONLY coins landing on the avatar / teleported CS_FlyingToHUD coins (no uncollected map clutter).
+    // 1. Simulated last-10 slots (190..199): continuously feed pre-WorldToView -> teleported (view.x, view.y, cam.z).
+    float lastValidCamZ = 0.0f;
+    bool hasValidCamZ = false;
+    for (int s = 0; s < Gui::NUM_SIM_COIN_SLOTS; ++s) {
+        const Gui::SimCoinSlotSnapshot& snap = Gui::g_simCoinSlots[s];
+        if (!snap.valid) continue;
 
-            if (c.State == CoinManager::CS_FlyingToHUD || c.State == CoinManager::CS_FlyingFromHUD) {
-                if (Gui::g_Draw2DOverlay) {
-                    float a = (c.State == CoinManager::CS_FlyingToHUD) ? (c.Age * 4.0f) : (c.Age * 4.0f);
-                    float t = (c.State == CoinManager::CS_FlyingToHUD) ? (a * a) : a;
-                    rmt::Vector hudPos;
-                    hudPos.ScaleAdd(c.Position, t, c.Velocity);
-                    float sx = 0.0f, sy = 0.0f;
-                    if (ViewToDeviceXY(hudPos.x, hudPos.y, sx, sy)) {
-                        AddCircle2D(sx, sy, 8.0f, Color::Cyan, 12);
+        bool isFlying = (snap.state == CoinManager::CS_FlyingToHUD);
+        Vec3 prePos = ToVec3(snap.preViewWorldPos);
+        Vec3 postPos = ToVec3(snap.postViewPos);
+
+        // Show landing spot on avatar (roughly avatar.y + 0.6).
+        if (snap.state == CoinManager::CS_Collecting || snap.state == CoinManager::CS_Collected) {
+            Vec3 curPos = ToVec3(snap.currentPos);
+            AddCross(curPos, 0.12f, Color::Yellow, false);
+        }
+
+        if (isFlying || (snap.camSpacePos.z != 0.0f)) {
+            lastValidCamZ = snap.postViewPos.z;
+            hasValidCamZ = true;
+        }
+
+        if (isFlying) {
+            uint32_t col = snap.inCollectRangeNow ? Color::Red
+                         : (postPos.y > 0.0f ? Color::Yellow : Color::Cyan);
+
+            // Exact teleported world coordinate (view.x, view.y, cam.z) during 0.25s CS_FlyingToHUD.
+            AddCross(postPos, 0.35f, col, false);
+            AddCross(prePos, 0.18f, Color::Magenta, false);
+
+            // Drop line from teleported position down to y = 0 at x = view.x, z = cam.z.
+            AddLine(Vec3{ postPos.x, 0.0f, postPos.z }, postPos, RGBA(255, 220, 80, 200), false);
+            AddCross(Vec3{ postPos.x, 0.0f, postPos.z }, 0.18f, Color::DarkGrey, false);
+
+            if (Gui::g_DrawSimCollectionBoxes) {
+                uint32_t boxColY = snap.inCollectRangeNow ? Color::Red : RGBA(80, 220, 255, 160);
+                AddCheckCollectionVolume(postPos, rangeMult, col, boxColY, false);
+            }
+
+            if (Gui::g_DrawSimTeleportLines) {
+                AddArrow(prePos, postPos, 0.35f, col, false);
+            }
+
+            if (Gui::g_Draw2DOverlay) {
+                float sx = 0.0f, sy = 0.0f;
+                if (ViewToDeviceXY(postPos.x, postPos.y, sx, sy)) {
+                    float w = p3d::display ? static_cast<float>(p3d::display->GetWidth()) : 640.0f;
+                    float h = p3d::display ? static_cast<float>(p3d::display->GetHeight()) : 480.0f;
+                    if (sx >= -100.0f && sx <= w + 100.0f && sy >= -100.0f && sy <= h + 100.0f) {
+                        AddCircle2D(sx, sy, 7.0f, col, 12);
                     }
                 }
-                continue;
-            }
-
-            Vec3 coinPos = ToVec3(c.Position);
-            rmt::Vector coinCam;
-            camera->WorldToCamera(c.Position, &coinCam);
-            uint32_t col = DepthRegimeColor(coinCam.z, nearPlane);
-            if (c.State == CoinManager::CS_Collecting || c.State == CoinManager::CS_Collected) {
-                col = (coinCam.z <= nearPlane) ? Color::Magenta : Color::Yellow;
-            }
-
-            AddCross(coinPos, 0.25f, col, false);
-            Vec3 projZero = coinPos - camFwd * coinCam.z;
-            AddLine(coinPos, projZero, col, false);
-
-            if (hasAvatar && (c.State == CoinManager::CS_Collecting || c.State == CoinManager::CS_Collected)) {
-                AddArrow(coinPos, ToVec3(avatarPosRmt), 0.15f, Color::Cyan, false);
-            }
-            if (c.State != CoinManager::CS_RestingIndefinitely && c.State != CoinManager::CS_Resting) {
-                AddRay(coinPos, ToVec3(c.Velocity), 0.6f, Color::White, false);
             }
         }
     }
 
-    // Visualize the last CS_Collected coin snapshot in 3D & 2D.
+    // Draw reference line along x = 0 at z = cam.z showing the [-0.5, 0.5] view strip & map height range.
+    if (hasValidCamZ) {
+        AddLine(Vec3{ -0.5f, 0.0f, lastValidCamZ }, Vec3{ 0.5f, 0.0f, lastValidCamZ }, Color::White, false);
+        if (hasAvatar) {
+            AddLine(Vec3{ 0.0f, 0.0f, lastValidCamZ }, Vec3{ 0.0f, avatarPosRmt.y + 3.0f, lastValidCamZ }, RGBA(255, 255, 255, 120), false);
+            AddCross(Vec3{ 0.0f, avatarPosRmt.y, lastValidCamZ }, 0.25f, Color::Lime, false);
+        }
+    }
+
+    // 2. Also highlight any real gameplay coins (slots 0..189) currently in CS_FlyingToHUD / CS_FlyingFromHUD.
+    CoinManager* cm = nullptr;
+    if (GetAvatarManager() && GetAvatarManager()->GetAvatarForPlayer(0)) {
+        cm = CoinManager::GetInstance();
+    }
+    if (cm && cm->mActiveCoins) {
+        const int simStart = 200 - Gui::NUM_SIM_COIN_SLOTS;
+        for (int i = 0; i < simStart; ++i) {
+            const CoinManager::ActiveCoin& c = cm->mActiveCoins[i];
+            if (c.State != CoinManager::CS_FlyingToHUD && c.State != CoinManager::CS_FlyingFromHUD) continue;
+
+            Vec3 flyPos = ToVec3(c.Position);
+            AddCross(flyPos, 0.45f, Color::Magenta, false);
+            if (Gui::g_DrawSimCollectionBoxes) {
+                AddCheckCollectionVolume(flyPos, rangeMult, Color::Magenta, RGBA(255, 80, 255, 180), false);
+            }
+            if (Gui::g_Draw2DOverlay) {
+                float a = c.Age * 4.0f;
+                float t = (c.State == CoinManager::CS_FlyingToHUD) ? (a * a) : a;
+                rmt::Vector hudPos;
+                hudPos.ScaleAdd(c.Position, t, c.Velocity);
+                float sx = 0.0f, sy = 0.0f;
+                if (ViewToDeviceXY(hudPos.x, hudPos.y, sx, sy)) {
+                    AddCircle2D(sx, sy, 8.0f, Color::Magenta, 12);
+                }
+            }
+        }
+    }
+
+    // 3. Visualize the latest CS_Collected WorldToView event (2D view bounds + 3D depth ray).
     if (Gui::g_lastCollectedCoin.valid) {
         const auto& snap = Gui::g_lastCollectedCoin;
         Vec3 wPos = ToVec3(snap.worldPos);
         Vec3 projZero = wPos - camFwd * snap.camPos.z;
         uint32_t scol = DepthRegimeColor(snap.camPos.z, snap.nearPlane);
-        AddCross(wPos, 0.45f, scol, false);
+        AddCross(wPos, 0.3f, scol, false);
         AddLine(camPos, wPos, scol, false);
         AddLine(wPos, projZero, Color::Magenta, false);
 
         if (Gui::g_Draw2DOverlay) {
-            // Draw Pure3D view-space bounds [-0.5, 0.5] x [-0.5/aspect, 0.5/aspect]
             float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
             float cx = 0.0f, cy = 0.0f;
             float sx = 0.0f, sy = 0.0f;

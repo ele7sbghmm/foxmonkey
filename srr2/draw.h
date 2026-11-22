@@ -37,6 +37,7 @@ constexpr uint32_t RGBA(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
 
 namespace Color {
     constexpr uint32_t Red       = RGBA(255,   0,   0);
+    constexpr uint32_t DarkRed   = RGBA(0x8b,   0,   0);
     constexpr uint32_t Green     = RGBA(  0, 255,   0);
     constexpr uint32_t Blue      = RGBA(  0,   0, 255);
     constexpr uint32_t Yellow    = RGBA(255, 255,   0);
@@ -66,6 +67,7 @@ void AddCircle(const Vec3& center, float radius, uint32_t color = Color::Green, 
 void AddSphere(const Vec3& center, float radius, uint32_t color = Color::Cyan, int segments = 24, bool depthTest = true);
 void AddAABB(const Vec3& min, const Vec3& max, uint32_t color = Color::Red, bool depthTest = true);
 void AddBox(const Vec3& center, const Vec3& halfExtents, uint32_t color = Color::Red, bool depthTest = true);
+void AddOBB(const Vec3& center, const Vec3& axisX, const Vec3& axisY, const Vec3& axisZ, const Vec3& halfExtents, uint32_t color = Color::Cyan, bool depthTest = false);
 void AddRectXZ(float minX, float minZ, float maxX, float maxZ, float y, uint32_t color, bool depthTest = false);
 void AddPlaneGrid(const Vec3& center, const Vec3& right, const Vec3& up, float halfW, float halfH, int divs, uint32_t borderColor = Color::Red, uint32_t gridColor = Color::DarkGrey, bool depthTest = false);
 void AddCone(const Vec3& apex, const Vec3& dir, float length, float halfAngleRad, uint32_t color = Color::Yellow, int segments = 16, bool depthTest = false);
@@ -91,6 +93,7 @@ void DrawNode(const SpatialNode* node, bool isCurrentLeaf, bool intersect);
 void DrawAllNodes(const WorldScene* ws);
 
 // Singularity & coordinate-transform bug visualizers.
+void DrawTriggerVolumes();
 void DrawCoinSingularity();
 void DrawHudMapSingularity();
 void DrawCameraAlignmentSingularities();

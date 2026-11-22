@@ -13,20 +13,27 @@ const context = canvas.getContext('webgpu')
 const format = navigator.gpu.getPreferredCanvasFormat()
 context.configure({ device, format })
 
-canvas.width = Math.max(1, window.innerWidth)
-canvas.height = Math.max(1, window.innerHeight)
+let width = canvas.width = Math.max(1, window.innerWidth)
+let height = canvas.height = Math.max(1, window.innerHeight)
 
 const cameraData = new Float32Array(32)
-const camera = new THREE.PerspectiveCamera(75., canvas.width / canvas.height, .1, 100_000.)
+// const camera = new THREE.PerspectiveCamera(75., canvas.width / canvas.height, .1, 100_000.)
+const camera = new THREE.OrthographicCamera( width / - 2, width / 2, height / 2, height / - 2, -100_000, 100_000 )
+camera.coordinateSystem = THREE.WebGPUCoordinateSystem
+camera.updateProjectionMatrix()
+
 camera.position.set(0., 1_000., 0.01)
 camera.lookAt(0., 0., 0.)
 const control = new OrbitControls(camera, canvas)
 control.target.set(0., 0., 0.)
 
 window.addEventListener('resize', () => {
-    canvas.width = Math.max(1, window.innerWidth)
-    canvas.height = Math.max(1, window.innerHeight)
-    camera.aspect = canvas.width / canvas.height
+    width = canvas.width = Math.max(1, window.innerWidth)
+    height = canvas.height = Math.max(1, window.innerHeight)
+    camera.left = width / - 2
+    camera.right = width / 2
+    camera.top = height / 2
+    camera.bottom = height / - 2
     camera.updateProjectionMatrix()
 })
 
@@ -119,6 +126,7 @@ const renderPassDescriptor = {
 
 function frame() {
     control.update()
+    camera.updateMatrixWorld()
     cameraData.set(camera.matrixWorldInverse.elements, 0)
     cameraData.set(camera.projectionMatrix.elements, 16)
     device.queue.writeBuffer(uniformBuffer, 0, cameraData)

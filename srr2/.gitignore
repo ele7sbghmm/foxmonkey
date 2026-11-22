@@ -1,6 +1,10 @@
-code/
-libs/
-build/
-cd/
+code/**
+libs/**
+build/**
+cd/**
 
 node_modules/
+
+!code/*
+!code/worldsim/coins/coinmanager.h
+!code/worldsim/coins/coinmanager.cpp
