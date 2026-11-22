@@ -1,8 +1,13 @@
 #pragma once
 
-struct HWND__;
-typedef HWND__* HWND;
+#ifndef WIN32_MEAN_AND_LEAN
+#define WIN32_MEAN_AND_LEAN
+#endif
+#include <windows.h>
 
-struct IDirect3DDevice8;
+#include "render/enums/RenderEnums.h"
 
-void Init(HWND hWnd);
+namespace Main {
+	void Init(HWND hWnd);
+	void Render(RenderEnums::LayerEnum);
+}

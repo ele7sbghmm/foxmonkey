@@ -1,14 +1,10 @@
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
 #include <cstdint>
 #include <vector>
 
 #include "main.h"
 #include "server.h"
 #include "draw.h"
+#include "gui.h"
 
 #include <pddi/dx8/display.hpp>
 #include <p3d/utility.hpp>
@@ -44,18 +40,28 @@ static void SetCpuSets(HANDLE hProcess, size_t maxCoresToUse) {
     }
 }
 
-void Init(HWND hWnd) {
+void Main::Init(HWND hWnd) {
     (void)hWnd;
     static bool s_initialized = false;
     if (s_initialized) return;
     s_initialized = true;
-
-    IDirect3DDevice8* dev = p3d::display ? static_cast<d3dDisplay*>(p3d::display)->GetD3DDevice() : nullptr;
-    Draw::Init(dev);
 
     HANDLE listenerThread = CreateThread(NULL, 0, RunListener, nullptr, 0, NULL);
     if (listenerThread) CloseHandle(listenerThread);
 
     HANDLE hProcess = GetCurrentProcess();
     SetCpuSets(hProcess, 1);
+
+    IDirect3DDevice8* dev = p3d::display ? static_cast<d3dDisplay*>(p3d::display)->GetD3DDevice() : nullptr;
+    Draw::Init(dev);
+    Gui::Init(hWnd, dev);
+}
+
+void Main::Render(RenderEnums::LayerEnum layer) {
+    if (layer == RenderEnums::GUI) {
+        Draw::FlushRHW();
+        Gui::Render();
+    }
+    if (layer == RenderEnums::LevelSlot)
+        Draw::Flush();
 }

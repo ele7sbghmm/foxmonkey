@@ -13,9 +13,26 @@
 
 #include <p3d/utility.hpp>
 #include <p3d/context.hpp>
+#include <p3d/view.hpp>
+#include <p3d/camera.hpp>
+#include <p3d/pointcamera.hpp>
 #include <pddi/dx8/display.hpp>
 #include <worldsim/avatarmanager.h>
 #include <worldsim/avatar.h>
+#include <worldsim/coins/coinmanager.h>
+#include <worldsim/redbrick/vehicle.h>
+#include <worldsim/vehiclecentral.h>
+#include <worldsim/character/character.h>
+#include <camera/supercammanager.h>
+#include <camera/supercamcentral.h>
+#include <camera/supercam.h>
+#include <presentation/gui/guisystem.h>
+#include <presentation/gui/ingame/guimanageringame.h>
+#include <presentation/gui/ingame/guiscreenhud.h>
+#include <presentation/gui/utility/hudmap.h>
+#include <presentation/gui/utility/hudmapcam.h>
+#include <pure3dobject.h>
+#include <render/RenderManager/RenderManager.h>
 #include <render/Culling/WorldScene.h>
 #include <render/Culling/SpatialTreeIter.h>
 #include <render/Culling/SpatialTree.h>
@@ -23,6 +40,7 @@
 #include <render/DSG/FenceEntityDSG.h>
 
 #include "draw.h"
+#include "gui.h"
 #include "server.h"
 
 namespace Draw {
@@ -226,6 +244,111 @@ void AddRectXZ(float minX, float minZ, float maxX, float maxZ, float y, uint32_t
     AddLine(p3, p0, color, depthTest);
 }
 
+static Vec3 ToVec3(const rmt::Vector& v) {
+    return Vec3{ v.x, v.y, v.z };
+}
+
+void AddPlaneGrid(const Vec3& center, const Vec3& right, const Vec3& up, float halfW, float halfH, int divs, uint32_t borderColor, uint32_t gridColor, bool depthTest) {
+    if (divs < 1) divs = 1;
+    if (divs > 64) divs = 64;
+
+    Vec3 r = Normalize(right);
+    Vec3 u = Normalize(up);
+    if (LengthSq(r) <= 1e-12f || LengthSq(u) <= 1e-12f) return;
+
+    Vec3 c0 = center - r * halfW - u * halfH;
+    Vec3 c1 = center + r * halfW - u * halfH;
+    Vec3 c2 = center + r * halfW + u * halfH;
+    Vec3 c3 = center - r * halfW + u * halfH;
+
+    AddLine(c0, c1, borderColor, depthTest);
+    AddLine(c1, c2, borderColor, depthTest);
+    AddLine(c2, c3, borderColor, depthTest);
+    AddLine(c3, c0, borderColor, depthTest);
+
+    for (int i = 1; i < divs; ++i) {
+        float t = -1.0f + 2.0f * (static_cast<float>(i) / static_cast<float>(divs));
+        AddLine(center + r * (halfW * t) - u * halfH, center + r * (halfW * t) + u * halfH, gridColor, depthTest);
+        AddLine(center - r * halfW + u * (halfH * t), center + r * halfW + u * (halfH * t), gridColor, depthTest);
+    }
+}
+
+void AddCone(const Vec3& apex, const Vec3& dir, float length, float halfAngleRad, uint32_t color, int segments, bool depthTest) {
+    if (length <= 0.0f) return;
+    segments = ClampSegments(segments);
+    Vec3 d = Normalize(dir);
+    if (LengthSq(d) <= 1e-12f) return;
+
+    float radius = length * std::tan(halfAngleRad);
+    Vec3 baseCenter = apex + d * length;
+    AddCircle(baseCenter, d, radius, color, segments, depthTest);
+
+    Vec3 u, v;
+    OrthonormalBasis(d, u, v);
+    const int spokes = (segments >= 4) ? 4 : segments;
+    const float step = (2.0f * kPi) / static_cast<float>(spokes);
+    for (int i = 0; i < spokes; ++i) {
+        float a = step * static_cast<float>(i);
+        Vec3 pt = baseCenter + (u * std::cos(a) + v * std::sin(a)) * radius;
+        AddLine(apex, pt, color, depthTest);
+    }
+}
+
+void AddCylinderXZ(const Vec3& center, float radius, float halfHeight, uint32_t color, int segments, bool depthTest) {
+    if (radius <= 0.0f) return;
+    segments = ClampSegments(segments);
+
+    Vec3 top{ center.x, center.y + halfHeight, center.z };
+    Vec3 bot{ center.x, center.y - halfHeight, center.z };
+    AddCircle(top, radius, color, segments, depthTest);
+    AddCircle(bot, radius, color, segments, depthTest);
+
+    const float step = (2.0f * kPi) / 4.0f;
+    for (int i = 0; i < 4; ++i) {
+        float a = step * static_cast<float>(i);
+        float dx = std::cos(a) * radius;
+        float dz = std::sin(a) * radius;
+        AddLine(Vec3{ center.x + dx, bot.y, center.z + dz }, Vec3{ center.x + dx, top.y, center.z + dz }, color, depthTest);
+    }
+}
+
+void AddFrustum(tCamera* cam, float nearDist, float farDist, uint32_t color, bool depthTest) {
+    if (!cam) return;
+    float fov = 0.0f, aspect = 1.0f;
+    cam->GetFOV(&fov, &aspect);
+    if (aspect <= 1e-6f) aspect = 1.0f;
+
+    float halfW = std::tan(fov * 0.5f);
+    float halfH = halfW / aspect;
+
+    rmt::Vector n0(-halfW * nearDist,  halfH * nearDist, nearDist);
+    rmt::Vector n1( halfW * nearDist,  halfH * nearDist, nearDist);
+    rmt::Vector n2( halfW * nearDist, -halfH * nearDist, nearDist);
+    rmt::Vector n3(-halfW * nearDist, -halfH * nearDist, nearDist);
+
+    rmt::Vector f0(-halfW * farDist,  halfH * farDist, farDist);
+    rmt::Vector f1( halfW * farDist,  halfH * farDist, farDist);
+    rmt::Vector f2( halfW * farDist, -halfH * farDist, farDist);
+    rmt::Vector f3(-halfW * farDist, -halfH * farDist, farDist);
+
+    rmt::Vector wn[4], wf[4];
+    cam->CameraToWorld(n0, &wn[0]);
+    cam->CameraToWorld(n1, &wn[1]);
+    cam->CameraToWorld(n2, &wn[2]);
+    cam->CameraToWorld(n3, &wn[3]);
+    cam->CameraToWorld(f0, &wf[0]);
+    cam->CameraToWorld(f1, &wf[1]);
+    cam->CameraToWorld(f2, &wf[2]);
+    cam->CameraToWorld(f3, &wf[3]);
+
+    for (int i = 0; i < 4; ++i) {
+        int next = (i + 1) & 3;
+        AddLine(ToVec3(wn[i]), ToVec3(wn[next]), color, depthTest);
+        AddLine(ToVec3(wf[i]), ToVec3(wf[next]), color, depthTest);
+        AddLine(ToVec3(wn[i]), ToVec3(wf[i]), color, depthTest);
+    }
+}
+
 //------------------------------------------------------------------------------
 // 2D Screen-space Primitives
 //------------------------------------------------------------------------------
@@ -271,6 +394,50 @@ void AddCircle2D(float cx, float cy, float radius, uint32_t color, int segments)
         px = nx;
         py = ny;
     }
+}
+
+void AddCross2D(float cx, float cy, float size, uint32_t color) {
+    AddLine2D(cx - size, cy, cx + size, cy, color);
+    AddLine2D(cx, cy - size, cx, cy + size, color);
+}
+
+void AddArrow2D(float x0, float y0, float x1, float y1, float headSize, uint32_t color) {
+    AddLine2D(x0, y0, x1, y1, color);
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len <= 1e-4f || headSize <= 0.0f) return;
+
+    float hs = (headSize > len * 0.5f) ? (len * 0.5f) : headSize;
+    float ux = dx / len;
+    float uy = dy / len;
+    float px = -uy;
+    float py = ux;
+    float bx = x1 - ux * hs;
+    float by = y1 - uy * hs;
+    float w = hs * 0.45f;
+    AddLine2D(x1, y1, bx + px * w, by + py * w, color);
+    AddLine2D(x1, y1, bx - px * w, by - py * w, color);
+}
+
+bool ViewToDeviceXY(float viewX, float viewY, float& outX, float& outY) {
+    if (!p3d::context || !p3d::display) return false;
+    tView* view = p3d::context->GetView();
+    if (!view) {
+        float w = static_cast<float>(p3d::display->GetWidth());
+        float h = static_cast<float>(p3d::display->GetHeight());
+        float aspect = (h > 0.0f) ? (w / h) : (4.0f / 3.0f);
+        outX = (viewX + 0.5f) * w;
+        outY = (1.0f - (viewY * aspect + 0.5f)) * h;
+        return std::isfinite(outX) && std::isfinite(outY);
+    }
+
+    rmt::Vector screen, dev;
+    view->ViewToScreen(rmt::Vector(viewX, viewY, 1.0f), &screen);
+    p3d::context->ScreenToDevice(screen, &dev);
+    outX = dev.x;
+    outY = dev.y;
+    return std::isfinite(outX) && std::isfinite(outY);
 }
 
 //------------------------------------------------------------------------------
@@ -348,6 +515,11 @@ static void SetupDebugRenderState(IDirect3DDevice8* dev) {
 }
 
 void Flush() {
+    if (Gui::g_DrawCoinSingularity)    DrawCoinSingularity();
+    if (Gui::g_DrawHudMapSingularity)  DrawHudMapSingularity();
+    if (Gui::g_DrawCameraAlignment)    DrawCameraAlignmentSingularities();
+    if (Gui::g_DrawOtherSingularities) DrawOtherWorldToViewAndHeadingBugs();
+
     if (s_linesDepth.empty() && s_linesOverlay.empty()) return;
 
     SendVertices(s_linesOverlay);
@@ -608,6 +780,340 @@ void DrawAllNodes(const WorldScene* ws) {
                     AddRectXZ(lmin.x + inset, lmin.z + inset, lmax.x - inset, lmax.z - inset, 0.f, Color::Magenta, false);
                 } else {
                     AddRectXZ(lmin.x, lmin.z, lmax.x, lmax.z, 0.f, Color::Magenta, false);
+                }
+            }
+        }
+    }
+}
+
+//------------------------------------------------------------------------------
+// Singularity & Coordinate-Transform Bug Visualizers
+//------------------------------------------------------------------------------
+static tPointCamera* GetActivePlayerCamera() {
+    if (!GetSuperCamManager()) return nullptr;
+    SuperCamCentral* scc = GetSuperCamManager()->GetSCC(0);
+    return scc ? scc->GetCamera() : nullptr;
+}
+
+static bool GetPlayerAvatarPos(rmt::Vector& outPos) {
+    if (!GetAvatarManager()) return false;
+    Avatar* av = GetAvatarManager()->GetAvatarForPlayer(0);
+    if (!av) return false;
+    if (av->IsInCar() ? (av->GetVehicle() == nullptr) : (av->GetCharacter() == nullptr)) {
+        return false;
+    }
+    av->GetPosition(outPos);
+    return true;
+}
+
+static uint32_t DepthRegimeColor(float camZ, float nearPlane) {
+    if (camZ <= 0.0f) return Color::Red;
+    if (camZ < nearPlane) return Color::Orange;
+    return Color::Green;
+}
+
+void DrawCoinSingularity() {
+    tCamera* camera = GetActivePlayerCamera();
+    if (!camera && p3d::context && p3d::context->GetView()) {
+        camera = p3d::context->GetView()->GetCamera();
+    }
+    if (!camera) return;
+
+    const rmt::Matrix& camTrans = camera->GetCameraToWorldMatrix();
+    Vec3 camPos = ToVec3(camTrans.Row(3));
+    Vec3 camRight = ToVec3(camTrans.Row(0));
+    Vec3 camUp = ToVec3(camTrans.Row(1));
+    Vec3 camFwd = ToVec3(camTrans.Row(2));
+    float nearPlane = camera->GetNearPlane();
+
+    // Camera coordinate axes and z_cam = 0 / z_cam = nearPlane planes.
+    AddAxes(camPos, camRight, camUp, camFwd, 0.9f, false);
+
+    Vec3 planeCenter = camPos;
+    rmt::Vector avatarPosRmt(0.0f, 0.0f, 0.0f);
+    bool hasAvatar = GetPlayerAvatarPos(avatarPosRmt);
+    if (hasAvatar) {
+        Vec3 avatarPos = ToVec3(avatarPosRmt);
+        rmt::Vector avatarCam;
+        camera->WorldToCamera(avatarPosRmt, &avatarCam);
+        float depth = avatarCam.z;
+        Vec3 projOnZeroPlane = avatarPos - camFwd * depth;
+        planeCenter = camPos + (projOnZeroPlane - camPos) * 0.5f;
+
+        uint32_t depthColor = DepthRegimeColor(depth, nearPlane);
+        AddLine(avatarPos, projOnZeroPlane, depthColor, false);
+        AddCross(projOnZeroPlane, 0.2f, Color::Yellow, false);
+        AddCross(avatarPos, 0.3f, depthColor, false);
+
+        // Draw CoinManager::CheckCollection L1/Linf octagon around the avatar.
+        bool isInCar = GetAvatarManager()->GetAvatarForPlayer(0)->IsInCar();
+        float mult = isInCar ? 2.25f : 1.0f;
+        float r = 2.25f * mult;
+        float inner = (2.25f * (4.0f / 3.0f)) * mult;
+        float c = inner - r; // octagon corner offset where x + z == inner
+        Vec3 oct[8] = {
+            { avatarPos.x + r, avatarPos.y, avatarPos.z + c },
+            { avatarPos.x + c, avatarPos.y, avatarPos.z + r },
+            { avatarPos.x - c, avatarPos.y, avatarPos.z + r },
+            { avatarPos.x - r, avatarPos.y, avatarPos.z + c },
+            { avatarPos.x - r, avatarPos.y, avatarPos.z - c },
+            { avatarPos.x - c, avatarPos.y, avatarPos.z - r },
+            { avatarPos.x + c, avatarPos.y, avatarPos.z - r },
+            { avatarPos.x + r, avatarPos.y, avatarPos.z - c },
+        };
+        for (int k = 0; k < 8; ++k) {
+            const Vec3& a = oct[k];
+            const Vec3& b = oct[(k + 1) & 7];
+            AddLine(a, b, Color::Lime, false);
+
+            // Highlight intersections of the collection octagon with the z_cam = 0 plane.
+            float da = Dot(a - camPos, camFwd);
+            float db = Dot(b - camPos, camFwd);
+            if ((da <= 0.0f && db >= 0.0f) || (da >= 0.0f && db <= 0.0f)) {
+                float denom = da - db;
+                if (std::fabs(denom) > 1e-6f) {
+                    float t = da / denom;
+                    Vec3 hit = a + (b - a) * t;
+                    AddCross(hit, 0.25f, Color::Red, false);
+                }
+            }
+        }
+    }
+
+    // z_cam = 0 singularity plane (Red) and z_cam = nearPlane plane (Orange).
+    AddPlaneGrid(planeCenter, camRight, camUp, 3.0f, 2.25f, 6, Color::Red, RGBA(140, 30, 30, 180), false);
+    AddPlaneGrid(planeCenter + camFwd * nearPlane, camRight, camUp, 3.0f, 2.25f, 4, Color::Orange, RGBA(140, 80, 0, 140), false);
+    AddLine(planeCenter, planeCenter + camFwd * nearPlane, Color::Orange, false);
+
+    // Visualize active world coins and their depth to z_cam = 0.
+    CoinManager* cm = nullptr;
+    // Safe read when CoinManager singleton exists (CoinManager::GetInstance asserts if null, check gameplay).
+    if (GetAvatarManager() && GetAvatarManager()->GetAvatarForPlayer(0)) {
+        // CoinManager is created during Game::Init before world rendering.
+        cm = CoinManager::GetInstance();
+    }
+    if (cm && cm->mActiveCoins) {
+        for (int i = 0; i < 200; ++i) {
+            const CoinManager::ActiveCoin& c = cm->mActiveCoins[i];
+            if (c.State == CoinManager::CS_Inactive) continue;
+
+            if (c.State == CoinManager::CS_FlyingToHUD || c.State == CoinManager::CS_FlyingFromHUD) {
+                if (Gui::g_Draw2DOverlay) {
+                    float a = (c.State == CoinManager::CS_FlyingToHUD) ? (c.Age * 4.0f) : (c.Age * 4.0f);
+                    float t = (c.State == CoinManager::CS_FlyingToHUD) ? (a * a) : a;
+                    rmt::Vector hudPos;
+                    hudPos.ScaleAdd(c.Position, t, c.Velocity);
+                    float sx = 0.0f, sy = 0.0f;
+                    if (ViewToDeviceXY(hudPos.x, hudPos.y, sx, sy)) {
+                        AddCircle2D(sx, sy, 8.0f, Color::Cyan, 12);
+                    }
+                }
+                continue;
+            }
+
+            Vec3 coinPos = ToVec3(c.Position);
+            rmt::Vector coinCam;
+            camera->WorldToCamera(c.Position, &coinCam);
+            uint32_t col = DepthRegimeColor(coinCam.z, nearPlane);
+            if (c.State == CoinManager::CS_Collecting || c.State == CoinManager::CS_Collected) {
+                col = (coinCam.z <= nearPlane) ? Color::Magenta : Color::Yellow;
+            }
+
+            AddCross(coinPos, 0.25f, col, false);
+            Vec3 projZero = coinPos - camFwd * coinCam.z;
+            AddLine(coinPos, projZero, col, false);
+
+            if (hasAvatar && (c.State == CoinManager::CS_Collecting || c.State == CoinManager::CS_Collected)) {
+                AddArrow(coinPos, ToVec3(avatarPosRmt), 0.15f, Color::Cyan, false);
+            }
+            if (c.State != CoinManager::CS_RestingIndefinitely && c.State != CoinManager::CS_Resting) {
+                AddRay(coinPos, ToVec3(c.Velocity), 0.6f, Color::White, false);
+            }
+        }
+    }
+
+    // Visualize the last CS_Collected coin snapshot in 3D & 2D.
+    if (Gui::g_lastCollectedCoin.valid) {
+        const auto& snap = Gui::g_lastCollectedCoin;
+        Vec3 wPos = ToVec3(snap.worldPos);
+        Vec3 projZero = wPos - camFwd * snap.camPos.z;
+        uint32_t scol = DepthRegimeColor(snap.camPos.z, snap.nearPlane);
+        AddCross(wPos, 0.45f, scol, false);
+        AddLine(camPos, wPos, scol, false);
+        AddLine(wPos, projZero, Color::Magenta, false);
+
+        if (Gui::g_Draw2DOverlay) {
+            // Draw Pure3D view-space bounds [-0.5, 0.5] x [-0.5/aspect, 0.5/aspect]
+            float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+            float cx = 0.0f, cy = 0.0f;
+            float sx = 0.0f, sy = 0.0f;
+            if (ViewToDeviceXY(-0.5f, 0.5f, x0, y0) && ViewToDeviceXY(0.5f, -0.5f, x1, y1)) {
+                AddRect2D(x0, y0, x1 - x0, y1 - y0, Color::DarkGrey, false);
+            }
+            if (ViewToDeviceXY(0.45f, 0.45f, cx, cy)) {
+                AddCross2D(cx, cy, 10.0f, Color::Yellow);
+                AddCircle2D(cx, cy, 14.0f, Color::Yellow, 16);
+            }
+            if (ViewToDeviceXY(snap.viewPos.x, snap.viewPos.y, sx, sy)) {
+                float w = p3d::display ? static_cast<float>(p3d::display->GetWidth()) : 640.0f;
+                float h = p3d::display ? static_cast<float>(p3d::display->GetHeight()) : 480.0f;
+                float clampedX = (sx < 0.0f) ? 4.0f : (sx > w ? w - 4.0f : sx);
+                float clampedY = (sy < 0.0f) ? 4.0f : (sy > h ? h - 4.0f : sy);
+                uint32_t col2d = (sx != clampedX || sy != clampedY || snap.camPos.z <= 0.0f) ? Color::Red : Color::Lime;
+                AddCross2D(clampedX, clampedY, 9.0f, col2d);
+                if (cx != 0.0f || cy != 0.0f) {
+                    AddArrow2D(clampedX, clampedY, cx, cy, 10.0f, col2d);
+                }
+            }
+        }
+    }
+}
+
+void DrawHudMapSingularity() {
+    CGuiScreenHud* hud = CGuiManagerInGame::s_currentHUD;
+    if (!hud) return;
+    CHudMap* hudMap = hud->GetHudMap(0);
+    if (!hudMap || !hudMap->m_isVisible || !hudMap->m_hudMapCam) return;
+
+    HudMapCam* hcam = hudMap->m_hudMapCam;
+    tPointCamera* ptCam = hcam->m_camera;
+    if (!ptCam) return;
+
+    const rmt::Matrix& c2w = ptCam->GetCameraToWorldMatrix();
+    Vec3 camPos = ToVec3(ptCam->GetPosition());
+    Vec3 camTarg = ToVec3(ptCam->GetTarget());
+    Vec3 camVup = ToVec3(ptCam->GetUpVector());
+    Vec3 camRight = ToVec3(c2w.Row(0));
+    Vec3 camUp = ToVec3(c2w.Row(1));
+    Vec3 camFwd = ToVec3(c2w.Row(2));
+
+    // Draw camera center above sea level, actual target (avatar.y), and sea-level projection.
+    AddCross(camPos, 1.5f, Color::Cyan, false);
+    AddArrow(camPos, camTarg, 0.8f, Color::Yellow, false);
+    AddLine(camPos, Vec3{ camTarg.x, 0.0f, camTarg.z }, Color::DarkGrey, false);
+    AddArrow(camPos, camPos + camVup * 6.0f, 0.6f, Color::Magenta, false);
+    AddArrow(camPos, camPos + camFwd * 8.0f, 0.8f, Color::Blue, false);
+
+    // Draw HudMapCam's z_cam = 0 plane at camera height; when avatar.y -> mMagnitude, it tilts vertical!
+    AddPlaneGrid(camPos, camRight, camUp, 12.0f, 12.0f, 4, Color::Cyan, RGBA(0, 90, 120, 140), false);
+
+    // Highlight icons at y=0 tested by m_p3dMap->GetCamera()->WorldToView().
+    tCamera* mapCam = hudMap->m_p3dMap ? hudMap->m_p3dMap->GetCamera() : ptCam;
+    for (unsigned int i = 0; i < MAX_NUM_REGISTERED_ICONS; ++i) {
+        const HudMapIcon& icon = CHudMap::s_registeredIcons[i];
+        if (!icon.m_iconImage) continue;
+
+        rmt::Vector iconCam;
+        mapCam->WorldToCamera(icon.m_location, &iconCam);
+        Vec3 iconPos = ToVec3(icon.m_location);
+        bool behind = (iconCam.z <= 0.0f);
+        bool nearZero = (std::fabs(iconCam.z) < 5.0f);
+        uint32_t col = behind ? Color::Red : (nearZero ? Color::Orange : Color::Green);
+        if (static_cast<int>(i) == CHudMap::s_fpIconID && !behind) {
+            col = Color::Yellow;
+        }
+        AddCross(iconPos, 1.2f, col, false);
+        if (behind || nearZero || static_cast<int>(i) == CHudMap::s_fpIconID) {
+            AddLine(camPos, iconPos, col, false);
+        }
+    }
+}
+
+void DrawCameraAlignmentSingularities() {
+    if (!GetSuperCamManager()) return;
+    SuperCamCentral* scc = GetSuperCamManager()->GetSCC(0);
+    if (!scc) return;
+    SuperCam* sc = scc->GetActiveSuperCam();
+    if (!sc) return;
+
+    rmt::Vector scPosRmt(0, 0, 0), scTargRmt(0, 0, 0), scVupRmt(0, 1, 0);
+    sc->GetPosition(&scPosRmt);
+    sc->GetTarget(&scTargRmt);
+    sc->GetCameraUp(&scVupRmt);
+
+    Vec3 scPos = ToVec3(scPosRmt);
+    Vec3 scTarg = ToVec3(scTargRmt);
+    Vec3 scVup = ToVec3(scVupRmt);
+
+    // 1. SuperCam::CorrectDist 1.0m sphere around camera + pos==targ degeneracy check.
+    Vec3 heading = scTarg - scPos;
+    float dist = std::sqrt(LengthSq(heading));
+    uint32_t distColor = (dist <= 1e-3f) ? Color::Red : ((dist < 1.0f) ? Color::Orange : Color::Cyan);
+    AddSphere(scPos, 1.0f, distColor, 16, false);
+    AddArrow(scPos, scTarg, 0.2f, distColor, false);
+
+    // 2. SuperCam::UpdateVUP gimbal-lock vertical column (|dx| < 0.01, |dz| < 0.01).
+    float xzDist = std::sqrt(heading.x * heading.x + heading.z * heading.z);
+    uint32_t poleColor = (xzDist < 0.05f) ? Color::Red : Color::Purple;
+    AddCylinderXZ(scTarg, 0.05f, 4.0f, poleColor, 12, false);
+    AddCylinderXZ(scTarg, 0.5f, 4.0f, RGBA(120, 40, 160, 140), 16, false);
+    AddArrow(scPos, scPos + Normalize(scVup) * 1.2f, 0.15f, Color::Magenta, false);
+
+    // 3. FollowCam::CalculateRod upside-down VUP reflection singularity (targetVUP.y = fabs(targetVUP.y)).
+    if (GetAvatarManager()) {
+        Avatar* av = GetAvatarManager()->GetAvatarForPlayer(0);
+        if (av && av->IsInCar() && av->GetVehicle()) {
+            Vehicle* veh = av->GetVehicle();
+            rmt::Vector vPosRmt, vHeadRmt, vUpRmt;
+            veh->GetPosition(&vPosRmt);
+            veh->GetHeading(&vHeadRmt);
+            veh->GetVUP(&vUpRmt);
+
+            Vec3 vPos = ToVec3(vPosRmt);
+            Vec3 vHead = Normalize(ToVec3(vHeadRmt));
+            Vec3 vUp = Normalize(ToVec3(vUpRmt));
+            Vec3 fudgeUp{ vUp.x, std::fabs(vUp.y), vUp.z };
+            Vec3 crossVec = Cross(fudgeUp, vHead);
+            float crossMag = std::sqrt(LengthSq(crossVec));
+
+            uint32_t fcol = (crossMag < 0.15f) ? Color::Red : Color::Green;
+            AddArrow(vPos, vPos + vHead * 2.5f, 0.25f, Color::Blue, false);
+            AddArrow(vPos, vPos + vUp * 2.5f, 0.25f, Color::Green, false);
+            if (vUp.y < 0.0f) {
+                AddArrow(vPos, vPos + fudgeUp * 2.5f, 0.25f, fcol, false);
+            }
+            AddArrow(vPos, vPos + crossVec * 2.5f, 0.2f, fcol, false);
+        }
+    }
+}
+
+void DrawOtherWorldToViewAndHeadingBugs() {
+    tCamera* camera = GetActivePlayerCamera();
+    if (!camera) return;
+
+    const rmt::Matrix& c2w = camera->GetCameraToWorldMatrix();
+    Vec3 camPos = ToVec3(c2w.Row(3));
+    Vec3 camFwd = ToVec3(c2w.Row(2));
+    float nearPlane = camera->GetNearPlane();
+
+    // Visualize active vehicles vs camera z_cam = 0 (mirrors VehicleAIRender WorldToDevice & GeometryVehicle checks).
+    if (GetVehicleCentral()) {
+        int numVeh = GetVehicleCentral()->GetNumVehicles();
+        for (int i = 0; i < numVeh; ++i) {
+            Vehicle* v = GetVehicleCentral()->GetVehicle(i);
+            if (!v) continue;
+
+            rmt::Vector p = v->GetPosition();
+            p.y += 3.0f; // matches VehicleAIRender::Display offset pos2.y += 3
+            rmt::Vector pCam;
+            camera->WorldToCamera(p, &pCam);
+            uint32_t col = DepthRegimeColor(pCam.z, nearPlane);
+
+            AddCross(ToVec3(p), 0.35f, col, false);
+            if (pCam.z <= nearPlane) {
+                AddLine(ToVec3(p), ToVec3(p) - camFwd * pCam.z, Color::Red, false);
+            }
+
+            if (Gui::g_Draw2DOverlay && p3d::context) {
+                rmt::Vector viewPt;
+                bool ok = camera->WorldToView(p, &viewPt);
+                float sx = 0.0f, sy = 0.0f;
+                if (ok && ViewToDeviceXY(viewPt.x, viewPt.y, sx, sy)) {
+                    float w = p3d::display ? static_cast<float>(p3d::display->GetWidth()) : 640.0f;
+                    float h = p3d::display ? static_cast<float>(p3d::display->GetHeight()) : 480.0f;
+                    if (sx >= 0.0f && sx <= w && sy >= 0.0f && sy <= h) {
+                        AddCircle2D(sx, sy, 6.0f, col, 12);
+                    }
                 }
             }
         }

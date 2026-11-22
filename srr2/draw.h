@@ -8,6 +8,7 @@ class SpatialTreeIter;
 class SpatialTree;
 class SpatialNode;
 class FenceEntityDSG;
+class tCamera;
 
 namespace Draw {
 
@@ -66,11 +67,18 @@ void AddSphere(const Vec3& center, float radius, uint32_t color = Color::Cyan, i
 void AddAABB(const Vec3& min, const Vec3& max, uint32_t color = Color::Red, bool depthTest = true);
 void AddBox(const Vec3& center, const Vec3& halfExtents, uint32_t color = Color::Red, bool depthTest = true);
 void AddRectXZ(float minX, float minZ, float maxX, float maxZ, float y, uint32_t color, bool depthTest = false);
+void AddPlaneGrid(const Vec3& center, const Vec3& right, const Vec3& up, float halfW, float halfH, int divs, uint32_t borderColor = Color::Red, uint32_t gridColor = Color::DarkGrey, bool depthTest = false);
+void AddCone(const Vec3& apex, const Vec3& dir, float length, float halfAngleRad, uint32_t color = Color::Yellow, int segments = 16, bool depthTest = false);
+void AddCylinderXZ(const Vec3& center, float radius, float halfHeight, uint32_t color = Color::Cyan, int segments = 16, bool depthTest = false);
+void AddFrustum(tCamera* cam, float nearDist, float farDist, uint32_t color = Color::White, bool depthTest = false);
 
 // 2D screen-space primitives (pixel coordinates, origin at top-left).
 void AddLine2D(float x0, float y0, float x1, float y1, uint32_t color = Color::White);
 void AddRect2D(float x, float y, float w, float h, uint32_t color = Color::White, bool filled = false);
 void AddCircle2D(float cx, float cy, float radius, uint32_t color = Color::White, int segments = 24);
+void AddCross2D(float cx, float cy, float size, uint32_t color = Color::White);
+void AddArrow2D(float x0, float y0, float x1, float y1, float headSize = 8.0f, uint32_t color = Color::Yellow);
+bool ViewToDeviceXY(float viewX, float viewY, float& outX, float& outY);
 
 // Draws all queued 3D and 2D primitives and clears the frame batches.
 void Flush();
@@ -81,5 +89,11 @@ void AddFence(const FenceEntityDSG* fence, bool active, bool overflow);
 void AddNodeAxis(const SpatialNode* node, bool isCurrentLeaf, bool intersect);
 void DrawNode(const SpatialNode* node, bool isCurrentLeaf, bool intersect);
 void DrawAllNodes(const WorldScene* ws);
+
+// Singularity & coordinate-transform bug visualizers.
+void DrawCoinSingularity();
+void DrawHudMapSingularity();
+void DrawCameraAlignmentSingularities();
+void DrawOtherWorldToViewAndHeadingBugs();
 
 }
