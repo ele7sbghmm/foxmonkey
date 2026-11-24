@@ -33,6 +33,10 @@ namespace Gui {
     inline bool g_DrawTriggerDepthTest = false;
     inline float g_TriggerMaxDrawDist = 400.0f;
     inline int g_SelectedTriggerIndex = -1;
+    inline bool g_ColorTriggersUniquely = true;
+    inline bool g_ShowSubVolumeRows = true;
+    inline bool g_Filter3DTriggersByName = true;
+    inline char g_TriggerNameFilter[128] = "";
 
     // Indexed by LocatorType::Type (0..15) plus [16] for NULL-locator ambient triggers.
     inline bool g_DrawLocatorTypes[17] = {

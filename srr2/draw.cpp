@@ -8,6 +8,7 @@
 #include <d3d8.h>
 
 #include <cmath>
+#include <cctype>
 #include <cstdint>
 #include <algorithm>
 #include <vector>
@@ -172,6 +173,7 @@ void AddArrow(const Vec3& a, const Vec3& b, float headSize, uint32_t color, bool
 }
 
 void AddPlus(const Vec3& center, float y, float size, uint32_t color, bool depthTest) {
+    return;
     AddLine(Vec3{ center.x - size, y, center.z }, Vec3{ center.x + size, y, center.z }, color, depthTest);
     AddLine(Vec3{ center.x, y, center.z - size }, Vec3{ center.x, y, center.z + size }, color, depthTest);
 }
@@ -915,35 +917,112 @@ static uint32_t DepthRegimeColor(float camZ, float nearPlane) {
     return Color::Green;
 }
 
-static uint32_t LocatorTypeColor(int typeIdx, bool isActive, bool isTracking) {
-    if (isTracking) return Color::Lime;
+static uint32_t DimColor(uint32_t base, uint8_t alpha = 140) {
+    uint8_t r = static_cast<uint8_t>(((base >> 16) & 0xFF) / 2);
+    uint8_t g = static_cast<uint8_t>(((base >>  8) & 0xFF) / 2);
+    uint8_t b = static_cast<uint8_t>(( base        & 0xFF) / 2);
+    return RGBA(r, g, b, alpha);
+}
+
+static uint32_t HsvToRGBA(float h, float s, float v, uint8_t alpha = 255) {
+    h = h - std::floor(h);
+    float r = v, g = v, b = v;
+    float p = v * (1.0f - s);
+    float sector = h * 6.0f;
+    int i = static_cast<int>(std::floor(sector)) % 6;
+    float f = sector - std::floor(sector);
+    float q = v * (1.0f - s * f);
+    float t = v * (1.0f - s * (1.0f - f));
+    switch (i) {
+        case 0: r = v; g = t; b = p; break;
+        case 1: r = q; g = v; b = p; break;
+        case 2: r = p; g = v; b = t; break;
+        case 3: r = p; g = q; b = v; break;
+        case 4: r = t; g = p; b = v; break;
+        default: r = v; g = p; b = q; break;
+    }
+    return RGBA(static_cast<uint8_t>(r * 255.0f),
+                static_cast<uint8_t>(g * 255.0f),
+                static_cast<uint8_t>(b * 255.0f),
+                alpha);
+}
+
+static bool ContainsCaseInsensitive(const char* haystack, const char* needle) {
+    if (!needle || needle[0] == '\0') return true;
+    if (!haystack || haystack[0] == '\0') return false;
+    for (const char* p = haystack; *p != '\0'; ++p) {
+        const char* h = p;
+        const char* n = needle;
+        while (*h != '\0' && *n != '\0' &&
+               std::tolower(static_cast<unsigned char>(*h)) == std::tolower(static_cast<unsigned char>(*n))) {
+            ++h;
+            ++n;
+        }
+        if (*n == '\0') return true;
+    }
+    return false;
+}
+
+uint32_t GetLocatorTypeColor(int typeIdx, bool isActive) {
     uint32_t base = Color::LightGrey;
     switch (typeIdx) {
         case LocatorType::EVENT:             base = Color::Orange; break;
         case LocatorType::SCRIPT:            base = Color::Purple; break;
         case LocatorType::GENERIC:           base = Color::White; break;
         case LocatorType::CAR_START:         base = Color::Green; break;
-        case LocatorType::SPLINE:            base = Color::Blue; break;
+        case LocatorType::SPLINE:            base = RGBA(90, 140, 255, 255); break;
         case LocatorType::DYNAMIC_ZONE:      base = Color::Cyan; break;
         case LocatorType::OCCLUSION:         base = Color::Yellow; break;
         case LocatorType::INTERIOR_ENTRANCE: base = Color::Magenta; break;
         case LocatorType::DIRECTIONAL:       base = RGBA(180, 220, 255, 255); break;
         case LocatorType::ACTION:            base = RGBA(255, 200, 120, 255); break;
         case LocatorType::FOV:               base = RGBA(100, 180, 255, 255); break;
-        case LocatorType::BREAKABLE_CAMERA:  base = RGBA(120, 140, 255, 255); break;
-        case LocatorType::STATIC_CAMERA:     base = RGBA(80, 120, 255, 255); break;
+        case LocatorType::BREAKABLE_CAMERA:  base = RGBA(140, 160, 255, 255); break;
+        case LocatorType::STATIC_CAMERA:     base = RGBA(110, 140, 255, 255); break;
         case LocatorType::PED_GROUP:         base = RGBA(190, 255, 190, 255); break;
         case LocatorType::COIN:              base = RGBA(255, 230, 80, 255); break;
         case LocatorType::SPAWN_POINT:       base = RGBA(80, 255, 160, 255); break;
-        default:                             base = Color::Grey; break; // NULL locator ambient trigger
+        default:                             base = Color::LightGrey; break; // NULL locator ambient trigger
     }
-    if (!isActive) {
-        uint8_t r = static_cast<uint8_t>(((base >> 16) & 0xFF) / 2);
-        uint8_t g = static_cast<uint8_t>(((base >>  8) & 0xFF) / 2);
-        uint8_t b = static_cast<uint8_t>(( base        & 0xFF) / 2);
-        return RGBA(r, g, b, 130);
+    return isActive ? base : DimColor(base);
+}
+
+uint32_t GetTriggerUniqueColor(unsigned int rawIndex, uint64_t uidHash, bool isActive) {
+    uint32_t mixed = static_cast<uint32_t>((uidHash ^ (uidHash >> 32)) + rawIndex * 0x9E3779B9u);
+    float hueOffset = static_cast<float>(mixed & 0xFFFFu) / 65536.0f;
+    float h = std::fmod(static_cast<float>(rawIndex) * 0.61803398875f + hueOffset * 0.13f, 1.0f);
+    float s = 0.65f + 0.30f * static_cast<float>((rawIndex ^ mixed) & 1u);
+    float v = 0.85f + 0.15f * static_cast<float>(((rawIndex >> 1) ^ (mixed >> 1)) & 1u);
+    uint32_t col = HsvToRGBA(h, s, v, 255);
+    return isActive ? col : DimColor(col);
+}
+
+uint32_t GetTriggerDisplayColor(int typeIdx, unsigned int rawIndex, uint64_t uidHash, bool isActive, bool isTracking, bool isSelected) {
+    if (isSelected) return Color::White;
+    if (isTracking) return Color::Lime;
+    if (Gui::g_ColorTriggersUniquely) {
+        return GetTriggerUniqueColor(rawIndex, uidHash, isActive);
     }
-    return base;
+    return GetLocatorTypeColor(typeIdx, isActive);
+}
+
+bool TriggerMatchesNameFilter(TriggerVolume* vol, TriggerLocator* loc) {
+    if (Gui::g_TriggerNameFilter[0] == '\0') return true;
+    int typeIdx = loc ? static_cast<int>(loc->GetDataType()) : 16;
+    const char* typeName = (typeIdx >= 0 && typeIdx < LocatorType::NUM_TYPES) ? LocatorType::Name[typeIdx] : "No Locator";
+    if (ContainsCaseInsensitive(typeName, Gui::g_TriggerNameFilter)) return true;
+    if (loc && ContainsCaseInsensitive(loc->GetName(), Gui::g_TriggerNameFilter)) return true;
+    if (vol && ContainsCaseInsensitive(vol->GetName(), Gui::g_TriggerNameFilter)) return true;
+    if (loc) {
+        unsigned int n = loc->GetNumTriggers();
+        for (unsigned int i = 0; i < n; ++i) {
+            TriggerVolume* sub = loc->GetTriggerVolume(i);
+            if (sub && ContainsCaseInsensitive(sub->GetName(), Gui::g_TriggerNameFilter)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static void DrawTriggerVolumeShape(TriggerVolume* vol, uint32_t color, bool depthTest) {
@@ -1006,6 +1085,7 @@ void DrawTriggerVolumes() {
 
     for (const SortedTriggerRef& item : sorted) {
         if (!Gui::g_DrawLocatorTypes[item.typeIdx]) continue;
+        if (Gui::g_Filter3DTriggersByName && !TriggerMatchesNameFilter(item.vol, item.loc)) continue;
         const bool isSelected = (static_cast<int>(item.rawIndex) == Gui::g_SelectedTriggerIndex);
         if (!isSelected && !item.isTracking) {
             if (item.isActive && !Gui::g_DrawActiveTriggers) continue;
@@ -1022,7 +1102,9 @@ void DrawTriggerVolumes() {
             if (LengthSq(d) > effDist) continue;
         }
 
-        uint32_t col = isSelected ? Color::White : LocatorTypeColor(item.typeIdx, item.isActive, item.isTracking);
+        tUID uidCopy = item.loc ? item.loc->GetUID() : item.vol->GetUID();
+        uint64_t uidHash = static_cast<uint64_t>(static_cast<radInt64>(uidCopy));
+        uint32_t col = GetTriggerDisplayColor(item.typeIdx, item.rawIndex, uidHash, item.isActive, item.isTracking, isSelected);
         DrawTriggerVolumeShape(item.vol, col, depthTest);
 
         if (item.isTracking && hasAvatar) {

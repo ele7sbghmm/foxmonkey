@@ -42,9 +42,26 @@
 #include <render/Culling/SphereSP.h>
 #include <render/Culling/BoxPts.h>
 
+#include "draw.h"
 #include "gui.h"
+#include <cstring>
 
 namespace {
+    ImVec4 ToImVec4(uint32_t argb) {
+        float a = static_cast<float>((argb >> 24) & 0xFF) / 255.0f;
+        float r = static_cast<float>((argb >> 16) & 0xFF) / 255.0f;
+        float g = static_cast<float>((argb >>  8) & 0xFF) / 255.0f;
+        float b = static_cast<float>( argb        & 0xFF) / 255.0f;
+        return ImVec4(r, g, b, (a > 0.1f) ? a : 1.0f);
+    }
+
+    const char* FormatEntityName(const char* rawName, char* buf, size_t bufSize) {
+        if (rawName && rawName[0] != '\0' && std::strcmp(rawName, "NO_NAME_TEXT") != 0) {
+            return rawName;
+        }
+        return "<unnamed>";
+    }
+
     int CountSpatialRenderables(const SpatialNode& node) {
         return node.mSEntityElems.mUseSize
              + node.mAnimCollElems.mUseSize
@@ -186,9 +203,9 @@ void Gui::Shutdown() {
 void Gui::Render() {
     if (!g_Inited) return;
 
-    ImGui::NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui_ImplDX8_NewFrame();
+    ImGui::NewFrame();
 
     ImGuiIO& io = ImGui::GetIO();
     char buf[64]{};
@@ -337,6 +354,20 @@ void Gui::Render() {
         ImGui::Checkbox("Occlusion Sub-Volumes (1..N)", &g_DrawOcclusionSubVolumes);
         ImGui::SameLine();
         ImGui::Checkbox("Depth Test", &g_DrawTriggerDepthTest);
+
+        ImGui::Checkbox("Unique Color per Trigger/Locator", &g_ColorTriggersUniquely);
+        ImGui::SameLine();
+        ImGui::Checkbox("Show Sub-Volumes in Table", &g_ShowSubVolumeRows);
+
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::InputText("Filter Name", g_TriggerNameFilter, sizeof(g_TriggerNameFilter));
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Clear##namefilter")) {
+            g_TriggerNameFilter[0] = '\0';
+        }
+        ImGui::SameLine();
+        ImGui::Checkbox("Filter 3D", &g_Filter3DTriggersByName);
+
         ImGui::SliderFloat("Max Draw Dist", &g_TriggerMaxDrawDist, 0.0f, 1500.0f, "%.0f m (0=All)");
 
         if (tvt) {
@@ -376,7 +407,10 @@ void Gui::Render() {
                     char label[64];
                     const char* typeName = (k < LocatorType::NUM_TYPES) ? LocatorType::Name[k] : "No Locator";
                     sprintf_s(label, sizeof(label), "%s (%d)###ltype_%d", typeName, typeCounts[k], k);
+                    ImVec4 typeCol = ToImVec4(Draw::GetLocatorTypeColor(k, true));
+                    ImGui::PushStyleColor(ImGuiCol_Text, typeCol);
                     ImGui::Checkbox(label, &g_DrawLocatorTypes[k]);
+                    ImGui::PopStyleColor();
                 }
                 ImGui::EndTable();
             }
@@ -392,34 +426,46 @@ void Gui::Render() {
                 g_SelectedTriggerIndex = -1;
             }
             if (g_SelectedTriggerIndex >= 0) {
+                ImGui::Text("Selected Trigger Idx: %d", g_SelectedTriggerIndex);
                 ImGui::SameLine();
-                if (ImGui::Button("Clear Sel")) {
+                if (ImGui::SmallButton("Clear Sel")) {
                     g_SelectedTriggerIndex = -1;
                 }
             }
 
-            if (ImGui::BeginTable("TriggerVolumesSortedTable", 7,
+            if (ImGui::BeginTable("TriggerVolumesSortedTable", 8,
                 ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
-                ImVec2(0.0f, 240.0f))) {
+                ImVec2(0.0f, 280.0f))) {
+                ImGui::TableSetupColumn("Col", ImGuiTableColumnFlags_WidthFixed, 24.0f);
                 ImGui::TableSetupColumn("Idx", ImGuiTableColumnFlags_WidthFixed, 34.0f);
-                ImGui::TableSetupColumn("LocatorType", ImGuiTableColumnFlags_WidthFixed, 110.0f);
-                ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn("Shape / Extents", ImGuiTableColumnFlags_WidthFixed, 145.0f);
-                ImGui::TableSetupColumn("Dist", ImGuiTableColumnFlags_WidthFixed, 55.0f);
-                ImGui::TableSetupColumn("State / Occlusion", ImGuiTableColumnFlags_WidthFixed, 185.0f);
-                ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, 95.0f);
+                ImGui::TableSetupColumn("LocatorType", ImGuiTableColumnFlags_WidthFixed, 105.0f);
+                ImGui::TableSetupColumn("Locator Name", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("TriggerVolume Name", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Shape / Extents", ImGuiTableColumnFlags_WidthFixed, 130.0f);
+                ImGui::TableSetupColumn("Dist", ImGuiTableColumnFlags_WidthFixed, 52.0f);
+                ImGui::TableSetupColumn("State / Actions", ImGuiTableColumnFlags_WidthFixed, 190.0f);
                 ImGui::TableHeadersRow();
 
                 for (const TrigEntry& e : entries) {
                     if (!g_DrawLocatorTypes[e.typeIdx]) continue;
+                    if (!Draw::TriggerMatchesNameFilter(e.vol, e.loc)) continue;
                     bool isSelected = (static_cast<int>(e.rawIdx) == g_SelectedTriggerIndex);
                     if (!isSelected && !e.isTracking) {
                         if (e.isActive && !g_DrawActiveTriggers) continue;
                         if (!e.isActive && !g_DrawInactiveTriggers) continue;
                     }
 
+                    uint32_t col32 = Draw::GetTriggerDisplayColor(e.typeIdx, e.rawIdx, 0, e.isActive, e.isTracking, isSelected);
+                    ImVec4 rowCol = ToImVec4(col32);
+                    ImVec4 typeCol = ToImVec4(Draw::GetLocatorTypeColor(e.typeIdx, e.isActive));
+
                     ImGui::PushID(static_cast<int>(e.rawIdx));
                     ImGui::TableNextRow();
+
+                    ImGui::TableNextColumn();
+                    ImGui::ColorButton("##swatch", rowCol,
+                        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker | ImGuiColorEditFlags_NoDragDrop,
+                        ImVec2(14.0f, 14.0f));
 
                     ImGui::TableNextColumn();
                     char selBuf[16];
@@ -430,17 +476,17 @@ void Gui::Render() {
 
                     ImGui::TableNextColumn();
                     const char* tname = (e.typeIdx < LocatorType::NUM_TYPES) ? LocatorType::Name[e.typeIdx] : "No Locator";
-                    if (e.isTracking) {
-                        ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "%s", tname);
-                    } else if (!e.isActive) {
-                        ImGui::TextColored(ImVec4(0.55f, 0.55f, 0.55f, 1.0f), "%s", tname);
-                    } else {
-                        ImGui::TextUnformatted(tname);
-                    }
+                    ImGui::TextColored(e.isTracking ? ImVec4(0.3f, 1.0f, 0.3f, 1.0f) : typeCol, "%s", tname);
 
                     ImGui::TableNextColumn();
-                    const char* dispName = (e.loc && e.loc->GetName()) ? e.loc->GetName() : e.vol->GetName();
-                    ImGui::TextUnformatted(dispName ? dispName : "<unnamed>");
+                    char locBuf[32];
+                    const char* locName = e.loc ? FormatEntityName(e.loc->GetName(), locBuf, sizeof(locBuf)) : "<No Locator>";
+                    ImGui::TextColored(rowCol, "%s", locName);
+
+                    ImGui::TableNextColumn();
+                    char volBuf[32];
+                    const char* volName = FormatEntityName(e.vol->GetName(), volBuf, sizeof(volBuf));
+                    ImGui::TextColored(rowCol, "%s", volName);
 
                     ImGui::TableNextColumn();
                     if (e.vol->GetType() == TriggerVolume::SPHERE) {
@@ -462,15 +508,22 @@ void Gui::Render() {
                         int visCnt = (total - 1 - numOcc > 0) ? (total - 1 - numOcc) : 0;
                         int markedNow = 0;
                         int coveredRoots = CountOccluderSpatialNodes(ws, occLoc, markedNow);
+                        if (ImGui::SmallButton("In")) {
+                            occLoc->Trigger(0, true);
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Out")) {
+                            occLoc->Trigger(0, false);
+                        }
+                        ImGui::SameLine();
                         if (e.isTracking) {
                             ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f),
-                                "IN | Occ:%d Vis:%d Tree:%d/%d", numOcc, visCnt, markedNow, coveredRoots);
+                                "IN %d/%d", markedNow, coveredRoots);
                         } else if (markedNow > 0) {
                             ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.25f, 1.0f),
-                                "STALE %d/%d! Occ:%d Vis:%d", markedNow, coveredRoots, numOcc, visCnt);
+                                "STALE %d/%d", markedNow, coveredRoots);
                         } else {
-                            ImGui::Text("%s | Occ:%d Vis:%d Tree:%d",
-                                e.isActive ? "Act" : "Off", numOcc, visCnt, coveredRoots);
+                            ImGui::Text("O:%d V:%d T:%d", numOcc, visCnt, coveredRoots);
                         }
                     } else if (e.typeIdx == LocatorType::DYNAMIC_ZONE && e.loc) {
                         ZoneEventLocator* zel = static_cast<ZoneEventLocator*>(e.loc);
@@ -481,24 +534,77 @@ void Gui::Render() {
                         ImGui::Text("%s | Evt:%d d=%u", e.isTracking ? "IN" : (e.isActive ? "Act" : "Off"),
                             static_cast<int>(ev->GetEventType()), ev->GetData());
                     } else {
-                        ImGui::Text("%s", e.isTracking ? "IN (TRACKING)" : (e.isActive ? "Active" : "Inactive"));
-                    }
-
-                    ImGui::TableNextColumn();
-                    if (e.typeIdx == LocatorType::OCCLUSION && e.loc) {
-                        OcclusionLocator* occLoc = static_cast<OcclusionLocator*>(e.loc);
-                        if (ImGui::SmallButton("In")) {
-                            occLoc->Trigger(0, true);
-                        }
-                        ImGui::SameLine();
-                        if (ImGui::SmallButton("Out")) {
-                            occLoc->Trigger(0, false);
-                        }
-                    } else {
-                        ImGui::Text("(%d,%d,%d)",
+                        ImGui::Text("%s (%d,%d,%d)",
+                            e.isTracking ? "IN" : (e.isActive ? "Act" : "Off"),
                             static_cast<int>(e.vol->GetPosition().x),
                             static_cast<int>(e.vol->GetPosition().y),
                             static_cast<int>(e.vol->GetPosition().z));
+                    }
+
+                    // Show child sub-volumes (1..N) under multi-volume locators (OcclusionLocator, etc.)
+                    if (g_ShowSubVolumeRows && e.loc && e.loc->GetNumTriggers() > 1) {
+                        int numSubs = static_cast<int>(e.loc->GetNumTriggers());
+                        int numOcc = (e.typeIdx == LocatorType::OCCLUSION)
+                            ? static_cast<int>(static_cast<OcclusionLocator*>(e.loc)->GetNumOccTriggers())
+                            : 0;
+                        for (int sub = 1; sub < numSubs; ++sub) {
+                            TriggerVolume* subVol = e.loc->GetTriggerVolume(sub);
+                            if (!subVol) continue;
+                            bool isOccSub = (e.typeIdx == LocatorType::OCCLUSION) && (sub <= numOcc);
+                            ImVec4 subCol = (e.typeIdx == LocatorType::OCCLUSION)
+                                ? (isOccSub
+                                    ? (e.isTracking ? ImVec4(1.0f, 0.25f, 0.25f, 1.0f) : ImVec4(1.0f, 0.35f, 1.0f, 1.0f))
+                                    : ImVec4(0.25f, 0.9f, 1.0f, 1.0f))
+                                : rowCol;
+
+                            ImGui::PushID(10000 + sub);
+                            ImGui::TableNextRow();
+
+                            ImGui::TableNextColumn();
+                            ImGui::ColorButton("##subswatch", subCol,
+                                ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker | ImGuiColorEditFlags_NoDragDrop,
+                                ImVec2(10.0f, 10.0f));
+
+                            ImGui::TableNextColumn();
+                            ImGui::TextDisabled(" .%d", sub);
+
+                            ImGui::TableNextColumn();
+                            if (e.typeIdx == LocatorType::OCCLUSION) {
+                                ImGui::TextColored(subCol, isOccSub ? "Occ (Invis)" : "Vis (Keep)");
+                            } else {
+                                ImGui::TextDisabled("SubVol");
+                            }
+
+                            ImGui::TableNextColumn();
+                            ImGui::TextDisabled("  -> %s", locName);
+
+                            ImGui::TableNextColumn();
+                            char subBuf[32];
+                            const char* subName = FormatEntityName(subVol->GetName(), subBuf, sizeof(subBuf));
+                            ImGui::TextColored(subCol, "  %s", subName);
+
+                            ImGui::TableNextColumn();
+                            if (subVol->GetType() == TriggerVolume::SPHERE) {
+                                SphereTriggerVolume* ss = static_cast<SphereTriggerVolume*>(subVol);
+                                ImGui::Text("Sphere r=%.1f", ss->GetSphereRadius());
+                            } else {
+                                RectTriggerVolume* sr = static_cast<RectTriggerVolume*>(subVol);
+                                ImGui::Text("Box %.1fx%.1fx%.1f", sr->GetExtentX() * 2.0f, sr->GetExtentY() * 2.0f, sr->GetExtentZ() * 2.0f);
+                            }
+
+                            ImGui::TableNextColumn();
+                            rmt::Vector sdp;
+                            sdp.Sub(subVol->GetPosition(), avPos);
+                            ImGui::Text("%.1f", hasAv ? sdp.Magnitude() : 0.0f);
+
+                            ImGui::TableNextColumn();
+                            ImGui::Text("(%d,%d,%d)",
+                                static_cast<int>(subVol->GetPosition().x),
+                                static_cast<int>(subVol->GetPosition().y),
+                                static_cast<int>(subVol->GetPosition().z));
+
+                            ImGui::PopID();
+                        }
                     }
 
                     ImGui::PopID();

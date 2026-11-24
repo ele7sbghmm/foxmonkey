@@ -9,6 +9,8 @@ class SpatialTree;
 class SpatialNode;
 class FenceEntityDSG;
 class tCamera;
+class TriggerVolume;
+class TriggerLocator;
 
 namespace Draw {
 
@@ -91,6 +93,12 @@ void AddFence(const FenceEntityDSG* fence, bool active, bool overflow);
 void AddNodeAxis(const SpatialNode* node, bool isCurrentLeaf, bool intersect);
 void DrawNode(const SpatialNode* node, bool isCurrentLeaf, bool intersect);
 void DrawAllNodes(const WorldScene* ws);
+
+// Trigger / Locator color & filtering helpers (shared between 3D drawing and ImGui).
+uint32_t GetLocatorTypeColor(int typeIdx, bool isActive = true);
+uint32_t GetTriggerUniqueColor(unsigned int rawIndex, uint64_t uidHash, bool isActive = true);
+uint32_t GetTriggerDisplayColor(int typeIdx, unsigned int rawIndex, uint64_t uidHash, bool isActive, bool isTracking, bool isSelected);
+bool TriggerMatchesNameFilter(TriggerVolume* vol, TriggerLocator* loc);
 
 // Singularity & coordinate-transform bug visualizers.
 void DrawTriggerVolumes();
