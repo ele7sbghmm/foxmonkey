@@ -27,7 +27,6 @@
 class Vehicle;
 class tDrawable;
 class tTexture;
-namespace Draw { void DrawCoinSingularity(); }
 
 //=============================================================================
 //
@@ -38,7 +37,6 @@ namespace Draw { void DrawCoinSingularity(); }
 class CoinManager : public EventListener,
                     public ICheatEnteredCallback
 {
-    friend void Draw::DrawCoinSingularity();
 public:
     CoinManager();
 	~CoinManager();

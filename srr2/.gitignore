@@ -7,3 +7,5 @@ code/**
 
 !code/worldsim/coins/coinmanager.h
 !code/worldsim/coins/coinmanager.cpp
+!code/render/RenderManager/WorldRenderLayer.cpp
+!code/render/Culling/WorldScene.cpp

@@ -39,7 +39,6 @@
 #include <data/persistentworldmanager.h>
 #include <mission/gameplaymanager.h>
 #include <mission/charactersheet/charactersheetmanager.h>
-#include "gui.h"
 
 /* Watcher stuff */
 #ifndef RAD_RELEASE
@@ -149,10 +148,6 @@ static const float IN_CAR_RANGE_MULTIPLIER = 2.25f;
 CoinManager* CoinManager::spCoinManager = 0;
 
 static const int NUM_COINS = 200;
-static const int NUM_SIM_COINS = Gui::NUM_SIM_COIN_SLOTS;
-static const int SIM_COIN_START = NUM_COINS - NUM_SIM_COINS; // Slots 190..199 reserved for pickup simulation.
-static float s_simStartDelay[ NUM_SIM_COINS ] = {};
-static bool s_simStaggerInit = false;
 static const int NUM_SPARKLES = 120; // Although we seldom use all these sparkles we do when the vehicle explodes.
 #ifdef RAD_XBOX
 static int Sparkle_Rate = 6;
@@ -304,12 +299,6 @@ void CoinManager::Destroy( void )
     }
 	mNumHUDFlying = 0;
 	mNumActiveCoins = 0;
-    s_simStaggerInit = false;
-    for( int s = 0; s < NUM_SIM_COINS; ++s )
-    {
-        s_simStartDelay[ s ] = 0.0f;
-        Gui::g_simCoinSlots[ s ] = Gui::SimCoinSlotSnapshot{};
-    }
 }
 
 /*==============================================================================
@@ -339,12 +328,6 @@ void CoinManager::Init( void )
     mNumHUDFlying = 0;
     DoSparkle = 0;
     DoGlint = 0;
-    s_simStaggerInit = false;
-    for( int s = 0; s < NUM_SIM_COINS; ++s )
-    {
-        s_simStartDelay[ s ] = 0.0f;
-        Gui::g_simCoinSlots[ s ] = Gui::SimCoinSlotSnapshot{};
-    }
 #ifndef RAD_RELEASE
     dbg_MaxCoins = 0;
 #endif
@@ -383,14 +366,14 @@ the next inactive coin index while we are at it to speed up the search.
 =============================================================================*/
 CoinManager::ActiveCoin* CoinManager::GetInactiveCoin( void )
 {
-    if( mNumActiveCoins >= SIM_COIN_START )
+    if( mNumActiveCoins >= NUM_COINS )
     {
         return 0;
     }
-    for( int i = 0; i < SIM_COIN_START; ++i )
+    for( int i = 0; i < NUM_COINS; ++i )
     {
         ActiveCoin* c = &(mActiveCoins[ mNextInactiveCoin ]);
-        mNextInactiveCoin = ( mNextInactiveCoin + 1 ) % SIM_COIN_START;
+        mNextInactiveCoin = ( mNextInactiveCoin + 1 ) % NUM_COINS;
         if( c->State == CS_Inactive )
         {
 			c->HeadingCos = 0.0f;
@@ -564,9 +547,7 @@ void CoinManager::Update( int ElapsedMS )
     rmt::Vector avatarPos;
     GetAvatarManager()->GetAvatarForPlayer( 0 )->GetPosition( avatarPos );
     bool isInCar = GetAvatarManager()->GetAvatarForPlayer( 0 )->IsInCar();
-    const float mult = isInCar ? IN_CAR_RANGE_MULTIPLIER : 1.0f;
-    Gui::g_realFlyingCoinCount = 0;
-    for( int i = 0; i < SIM_COIN_START; ++i )
+    for( int i = 0; i < NUM_COINS; ++i )
     {
         ActiveCoin& c = mActiveCoins[ i ];
         if( c.State != CS_Inactive )
@@ -582,18 +563,6 @@ void CoinManager::Update( int ElapsedMS )
             }
             else if((c.State == CS_FlyingToHUD) || (c.State == CS_FlyingFromHUD))
             {
-                if( Gui::g_realFlyingCoinCount < Gui::MAX_REAL_FLYING_TRACKED )
-                {
-                    float rx = rmt::Abs( c.Position.x - avatarPos.x );
-                    float rz = rmt::Abs( c.Position.z - avatarPos.z );
-                    float ry = rmt::Abs( c.Position.y - avatarPos.y );
-                    Gui::RealFlyingCoinSnapshot& rf = Gui::g_realFlyingCoins[ Gui::g_realFlyingCoinCount++ ];
-                    rf.slotIndex = i;
-                    rf.state = static_cast<int>( c.State );
-                    rf.age = c.Age;
-                    rf.pos = c.Position;
-                    rf.inCollectRangeNow = ( rx < ( RANGE * mult ) ) && ( rz < ( RANGE * mult ) ) && ( ry < RANGE ) && ( ( rx + rz ) < ( INNER_RANGE * mult ) );
-                }
                 UpdateHUDFlying( c );
             }
             else if( c.State != CS_RestingIndefinitely && c.State != CS_Collecting && c.State != CS_Collected )
@@ -623,123 +592,6 @@ void CoinManager::Update( int ElapsedMS )
             c.HeadingCos = coinCos;
             c.HeadingSin = coinSin;
         }
-    }
-
-    // Continuous pickup simulation in last 10 slots (190..199):
-    // reproduces frame-time-dependent UpdateCollecting -> CS_Collected -> WorldToView -> CS_FlyingToHUD
-    // without rendering coin meshes/HUD coins, spawning sparkles, or modifying bank/active counts.
-    if( !Gui::g_SimulateCoinPickups )
-    {
-        s_simStaggerInit = false;
-        for( int i = SIM_COIN_START; i < NUM_COINS; ++i )
-        {
-            int s = i - SIM_COIN_START;
-            mActiveCoins[ i ].State = CS_Inactive;
-            s_simStartDelay[ s ] = 0.0f;
-            Gui::g_simCoinSlots[ s ].valid = false;
-            Gui::g_simCoinSlots[ s ].inCollectRangeNow = false;
-        }
-        return;
-    }
-
-    if( !s_simStaggerInit )
-    {
-        const float collectDur = COLLECT_TIME * 0.4f;
-        const float cycleDur = collectDur + FLYING_TIME;
-        const float step = cycleDur / (float)NUM_SIM_COINS;
-        for( int s = 0; s < NUM_SIM_COINS; ++s )
-        {
-            ActiveCoin& c = mActiveCoins[ SIM_COIN_START + s ];
-            float phase = (float)s * step;
-            c.Position = avatarPos;
-            c.Velocity.Set( 0.0f, 0.0f, 0.0f );
-            c.HeadingCos = 1.0f;
-            c.HeadingSin = 0.0f;
-            if( phase < collectDur )
-            {
-                c.State = CS_Collecting;
-                c.Age = phase;
-                s_simStartDelay[ s ] = 0.0f;
-            }
-            else
-            {
-                c.State = CS_Inactive;
-                c.Age = 0.0f;
-                s_simStartDelay[ s ] = phase - collectDur;
-            }
-        }
-        s_simStaggerInit = true;
-    }
-
-    for( int i = SIM_COIN_START; i < NUM_COINS; ++i )
-    {
-        int s = i - SIM_COIN_START;
-        ActiveCoin& c = mActiveCoins[ i ];
-        Gui::SimCoinSlotSnapshot& snap = Gui::g_simCoinSlots[ s ];
-
-        if( c.State == CS_Inactive )
-        {
-            s_simStartDelay[ s ] -= deltaSeconds;
-            if( s_simStartDelay[ s ] <= 0.0f )
-            {
-                c.State = CS_Collecting;
-                c.Age = 0.0f;
-                c.Position = avatarPos;
-                c.HeadingCos = 1.0f;
-                c.HeadingSin = 0.0f;
-            }
-        }
-        else if( c.State == CS_Collecting )
-        {
-            if( c.Age > ( COLLECT_TIME * 0.4f ) )
-            {
-                c.State = CS_Collected;
-                c.Age = 0.0f;
-                c.HeadingCos = 1.0f;
-            }
-            else
-            {
-                rmt::Vector diff;
-                diff.Sub( avatarPos, c.Position );
-                diff.Scale( c.Age * I_COLLECT_TIME );
-                float pop = ( COLLECT_TIME - c.Age ) * I_COLLECT_TIME;
-                diff.y += pop * POP_SCALE;
-                c.Position.Add( diff );
-            }
-            c.Age += deltaSeconds;
-        }
-        else if( c.State == CS_FlyingToHUD )
-        {
-            float rx = rmt::Abs( c.Position.x - avatarPos.x );
-            float rz = rmt::Abs( c.Position.z - avatarPos.z );
-            float ry = rmt::Abs( c.Position.y - avatarPos.y );
-            bool inRange = ( rx < ( RANGE * mult ) ) && ( rz < ( RANGE * mult ) ) && ( ry < RANGE ) && ( ( rx + rz ) < ( INNER_RANGE * mult ) );
-            snap.inCollectRangeNow = inRange;
-            if( inRange && !snap.wasInCollectRange )
-            {
-                ++snap.recollectHitCount;
-            }
-            snap.wasInCollectRange = inRange;
-
-            if( c.Age > FLYING_TIME )
-            {
-                c.State = CS_Collecting;
-                c.Age = 0.0f;
-                c.Position = avatarPos;
-                snap.inCollectRangeNow = false;
-            }
-            c.Age += deltaSeconds;
-        }
-        else if( c.State == CS_Collected )
-        {
-            c.Age += deltaSeconds;
-        }
-
-        snap.valid = true;
-        snap.slotIndex = i;
-        snap.state = static_cast<int>( c.State );
-        snap.age = c.Age;
-        snap.currentPos = c.Position;
     }
 }
 
@@ -933,7 +785,7 @@ others could be spawning or collecting, etc (that's kind of unlikely however).
 =============================================================================*/
 void CoinManager::RemoveWorldCoins( tUID Sector )
 {
-    for( int i = 0; i < SIM_COIN_START; ++i )
+    for( int i = 0; i < NUM_COINS; ++i )
     {
         ActiveCoin& c = mActiveCoins[ i ];
         if( ( c.State == CS_RestingIndefinitely ) && ( c.Sector == Sector ) )
@@ -1057,7 +909,7 @@ void CoinManager::ClearHUDCoins(void)
 	{
 		return;
 	}
-	for(int i = 0; i < SIM_COIN_START; ++i)
+	for(int i = 0; i < NUM_COINS; ++i)
 	{
 		ActiveCoin& c = mActiveCoins[i];
 		if((c.State == CS_FlyingToHUD) || (c.State == CS_FlyingFromHUD))
@@ -1085,26 +937,15 @@ void CoinManager::Render( void )
         rAssert( camera );
         const rmt::Matrix& camTrans = camera->GetCameraToWorldMatrix();
 
-        for( int i = 0; i < SIM_COIN_START; ++i )
+        for( int i = 0; i < NUM_COINS; ++i )
         {
             ActiveCoin& c = mActiveCoins[ i ];
             if( c.State != CS_Inactive )
             {
                 if( c.State == CS_Collected )
                 {
-                    Gui::g_lastCollectedCoin.valid = true;
-                    Gui::g_lastCollectedCoin.worldPos = c.Position;
-                    camera->WorldToCamera( c.Position, &Gui::g_lastCollectedCoin.camPos );
-                    Gui::g_lastCollectedCoin.nearPlane = camera->GetNearPlane();
-                    {
-                        rmt::Vector dbgDiff;
-                        dbgDiff.Sub( camTrans.Row( 3 ), c.Position );
-                        Gui::g_lastCollectedCoin.camNearDot = dbgDiff.DotProduct( camTrans.Row( 2 ) );
-                    }
-                    Gui::g_lastCollectedCoin.worldToViewOk = camera->WorldToView( c.Position, &c.Position );
-                    Gui::g_lastCollectedCoin.viewPos = c.Position;
+                    camera->WorldToView( c.Position, &c.Position );
                     c.Velocity.Sub( rmt::Vector( COUNTER_X, COUNTER_Y, 0.0f ), c.Position );
-                    Gui::g_lastCollectedCoin.velocity = c.Velocity;
                     c.State = CS_FlyingToHUD;
                     ++mNumHUDFlying;
                     continue;
@@ -1154,64 +995,11 @@ void CoinManager::Render( void )
             }
         }
     }
-
-    if( Gui::g_SimulateCoinPickups && mActiveCoins )
-    {
-        tCamera* camera = p3d::context->GetView()->GetCamera();
-        if( camera )
-        {
-            const rmt::Matrix& camTrans = camera->GetCameraToWorldMatrix();
-            Avatar* av = GetAvatarManager() ? GetAvatarManager()->GetAvatarForPlayer( 0 ) : nullptr;
-            bool hasAv = av && ( av->IsInCar() ? ( av->GetVehicle() != nullptr ) : ( av->GetCharacter() != nullptr ) );
-            rmt::Vector avPos( 0.0f, 0.0f, 0.0f );
-            if( hasAv )
-            {
-                av->GetPosition( avPos );
-            }
-
-            for( int i = SIM_COIN_START; i < NUM_COINS; ++i )
-            {
-                ActiveCoin& c = mActiveCoins[ i ];
-                int s = i - SIM_COIN_START;
-                Gui::SimCoinSlotSnapshot& snap = Gui::g_simCoinSlots[ s ];
-                if( c.State == CS_Collected )
-                {
-                    snap.valid = true;
-                    snap.slotIndex = i;
-                    snap.preViewWorldPos = c.Position;
-                    snap.avatarPosAtCollect = avPos;
-                    snap.preViewHeightAboveAvatar = hasAv ? ( c.Position.y - avPos.y ) : 0.0f;
-                    camera->WorldToCamera( c.Position, &snap.camSpacePos );
-                    snap.worldToViewOk = camera->WorldToView( c.Position, &c.Position );
-                    snap.postViewPos = c.Position;
-                    snap.currentPos = c.Position;
-                    snap.inCollectRangeNow = false;
-                    snap.wasInCollectRange = false;
-                    c.Velocity.Sub( rmt::Vector( COUNTER_X, COUNTER_Y, 0.0f ), c.Position );
-                    c.State = CS_FlyingToHUD;
-                    snap.state = static_cast<int>( c.State );
-                    snap.age = c.Age;
-
-                    rmt::Vector dbgDiff;
-                    dbgDiff.Sub( camTrans.Row( 3 ), snap.preViewWorldPos );
-                    Gui::g_lastCollectedCoin.valid = true;
-                    Gui::g_lastCollectedCoin.worldPos = snap.preViewWorldPos;
-                    Gui::g_lastCollectedCoin.camPos = snap.camSpacePos;
-                    Gui::g_lastCollectedCoin.nearPlane = camera->GetNearPlane();
-                    Gui::g_lastCollectedCoin.camNearDot = dbgDiff.DotProduct( camTrans.Row( 2 ) );
-                    Gui::g_lastCollectedCoin.worldToViewOk = snap.worldToViewOk;
-                    Gui::g_lastCollectedCoin.viewPos = snap.postViewPos;
-                    Gui::g_lastCollectedCoin.velocity = c.Velocity;
-                }
-            }
-        }
-    }
-
     --GlintDelay;
     if( GlintDelay < 0 )
     {
         GlintDelay = Glint_Rate;
-        DoGlint = Sparkle::sRandom.IntRanged( 0, SIM_COIN_START );
+        DoGlint = Sparkle::sRandom.IntRanged( 0, NUM_COINS );
     }
 }
 
@@ -1302,7 +1090,7 @@ void CoinManager::HUDRender( void )
 	    p3d::stack->LoadIdentity();
         p3d::stack->Scale( 0.05f, 0.05f, 1.0f);
 
-        for( int i = 0; i < SIM_COIN_START; ++i )
+        for( int i = 0; i < NUM_COINS; ++i )
         {
             ActiveCoin& c = mActiveCoins[ i ];
             if((c.State == CS_FlyingToHUD) || (c.State == CS_FlyingFromHUD))
