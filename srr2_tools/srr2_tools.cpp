@@ -1,5 +1,4 @@
 #include "srr2_tools.h"
-#include "bridge/world_bridge.h"
 #include "ui/avatar_window.h"
 #include "ui/characters_window.h"
 #include "ui/triggers_window.h"
@@ -21,7 +20,6 @@ namespace Srr2Tools
 
         void render_overlays()
         {
-            Bridge::TickMissionTimerLock();
             UI::RenderTriggersOverlay();
         }
     }
