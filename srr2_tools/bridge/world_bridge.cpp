@@ -10,6 +10,7 @@
 #include <meta/triggervolume.h>
 #include <meta/triggervolumetracker.h>
 #include <mission/gameplaymanager.h>
+#include <mission/mission.h>
 #include <p3d/camera.hpp>
 #include <p3d/view.hpp>
 #include <render/RenderManager/RenderManager.h>
@@ -28,6 +29,27 @@ namespace Srr2Tools::Bridge
 {
     namespace
     {
+        struct MissionTimerLockState
+        {
+            bool disabled = false;
+            Mission* last_mission = nullptr;
+            int last_stage_index = -1;
+            int locked_ms = -1;
+        };
+
+        MissionTimerLockState g_MissionTimerLock;
+
+        [[nodiscard]] Mission* resolve_active_mission() noexcept
+        {
+            if (!IsAvatarWorldActive())
+            {
+                return nullptr;
+            }
+
+            GameplayManager* const gm = GetGameplayManager();
+            return (gm != nullptr) ? gm->GetCurrentMission() : nullptr;
+        }
+
         [[nodiscard]] constexpr Vec3 to_vec3(const rmt::Vector& v) noexcept
         {
             return Vec3{ v.x, v.y, v.z };
@@ -560,5 +582,107 @@ namespace Srr2Tools::Bridge
             cm->AdjustBankValue(delta);
         }
         return true;
+    }
+
+    std::optional<MissionTimerSnapshot> ReadMissionTimerSnapshot() noexcept
+    {
+        Mission* const mission = resolve_active_mission();
+        if (mission == nullptr)
+        {
+            return std::nullopt;
+        }
+
+        MissionTimerSnapshot snap{};
+        if (const char* const raw_name = mission->GetName(); raw_name != nullptr)
+        {
+            snap.mission_name = raw_name;
+        }
+        snap.stage_index = mission->GetCurrentStageIndex();
+        snap.num_stages = mission->GetNumStages();
+        snap.time_left_ms = mission->GetMissionTimeLeftInMilliSeconds();
+        snap.sunday_drive = mission->IsSundayDrive();
+        snap.has_timer = (!snap.sunday_drive && snap.time_left_ms >= 0);
+        snap.timer_disabled = g_MissionTimerLock.disabled;
+        return snap;
+    }
+
+    bool IsMissionTimerDisabled() noexcept
+    {
+        return g_MissionTimerLock.disabled;
+    }
+
+    void SetMissionTimerDisabled(bool disabled) noexcept
+    {
+        g_MissionTimerLock.disabled = disabled;
+        g_MissionTimerLock.locked_ms = -1;
+        if (disabled)
+        {
+            TickMissionTimerLock();
+        }
+    }
+
+    bool AddMissionTimeSeconds(int delta_seconds) noexcept
+    {
+        Mission* const mission = resolve_active_mission();
+        if (mission == nullptr || mission->IsSundayDrive())
+        {
+            return false;
+        }
+
+        const int current_ms = mission->GetMissionTimeLeftInMilliSeconds();
+        if (current_ms < 0)
+        {
+            return false;
+        }
+
+        const int next_ms = (std::max)(current_ms + delta_seconds * 1000, 5000);
+        mission->SetMissionTime(next_ms);
+
+        if (g_MissionTimerLock.disabled)
+        {
+            g_MissionTimerLock.last_mission = mission;
+            g_MissionTimerLock.last_stage_index = mission->GetCurrentStageIndex();
+            g_MissionTimerLock.locked_ms = next_ms;
+        }
+        return true;
+    }
+
+    void TickMissionTimerLock() noexcept
+    {
+        if (!g_MissionTimerLock.disabled)
+        {
+            return;
+        }
+
+        Mission* const mission = resolve_active_mission();
+        if (mission == nullptr || mission->IsSundayDrive())
+        {
+            g_MissionTimerLock.last_mission = nullptr;
+            g_MissionTimerLock.last_stage_index = -1;
+            g_MissionTimerLock.locked_ms = -1;
+            return;
+        }
+
+        const int stage_idx = mission->GetCurrentStageIndex();
+        const int current_ms = mission->GetMissionTimeLeftInMilliSeconds();
+        if (current_ms < 0)
+        {
+            g_MissionTimerLock.last_mission = mission;
+            g_MissionTimerLock.last_stage_index = stage_idx;
+            g_MissionTimerLock.locked_ms = -1;
+            return;
+        }
+
+        if (mission != g_MissionTimerLock.last_mission ||
+            stage_idx != g_MissionTimerLock.last_stage_index ||
+            g_MissionTimerLock.locked_ms < 0 ||
+            current_ms > g_MissionTimerLock.locked_ms)
+        {
+            g_MissionTimerLock.last_mission = mission;
+            g_MissionTimerLock.last_stage_index = stage_idx;
+            g_MissionTimerLock.locked_ms = (std::max)(current_ms, 5000);
+        }
+
+        mission->SetMissionTime(g_MissionTimerLock.locked_ms);
     }
 }
