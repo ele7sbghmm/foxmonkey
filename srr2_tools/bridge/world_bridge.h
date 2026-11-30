@@ -103,6 +103,17 @@ namespace Srr2Tools::Bridge
         bool player_vehicle_destroyed = false;
     };
 
+    struct MissionTimerSnapshot
+    {
+        std::string mission_name;
+        int stage_index = -1;
+        int num_stages = 0;
+        int time_left_ms = -1;
+        bool sunday_drive = false;
+        bool has_timer = false;
+        bool timer_disabled = false;
+    };
+
     [[nodiscard]] std::optional<CameraSnapshot> ReadActiveCamera() noexcept;
     [[nodiscard]] std::vector<TriggerSnapshot> ReadTriggers(bool include_non_talk = false) noexcept;
 
@@ -121,4 +132,10 @@ namespace Srr2Tools::Bridge
 
     [[nodiscard]] std::optional<int> ReadCoins() noexcept;
     [[nodiscard]] bool AddCoins(int delta) noexcept;
+
+    [[nodiscard]] std::optional<MissionTimerSnapshot> ReadMissionTimerSnapshot() noexcept;
+    [[nodiscard]] bool IsMissionTimerDisabled() noexcept;
+    void SetMissionTimerDisabled(bool disabled) noexcept;
+    [[nodiscard]] bool AddMissionTimeSeconds(int delta_seconds) noexcept;
+    void TickMissionTimerLock() noexcept;
 }

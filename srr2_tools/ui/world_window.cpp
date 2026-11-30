@@ -13,6 +13,7 @@ namespace Srr2Tools::UI
     namespace
     {
         using Bridge::HitnRunSnapshot;
+        using Bridge::MissionTimerSnapshot;
         using Bridge::VehicleSummary;
 
         struct WorldWindowState
@@ -22,6 +23,21 @@ namespace Srr2Tools::UI
         };
 
         WorldWindowState g_State;
+
+        [[nodiscard]] std::string format_countdown(int time_ms)
+        {
+            if (time_ms < 0)
+            {
+                return "Untimed";
+            }
+
+            const int total_tenths = time_ms / 100;
+            const int tenths = total_tenths % 10;
+            const int total_seconds = total_tenths / 10;
+            const int minutes = total_seconds / 60;
+            const int seconds = total_seconds % 60;
+            return std::format("{:02}:{:02}.{}", minutes, seconds, tenths);
+        }
     }
 
     void RenderWorldWindow()
@@ -38,6 +54,59 @@ namespace Srr2Tools::UI
             ImGui::TextDisabled("World tools unavailable (enter gameplay first)");
             ImGui::End();
             return;
+        }
+
+        ImGui::SeparatorText("Mission Timer");
+        bool timer_disabled = Bridge::IsMissionTimerDisabled();
+        if (ImGui::Checkbox("Disable Mission Timer", &timer_disabled))
+        {
+            Bridge::SetMissionTimerDisabled(timer_disabled);
+            g_State.status_message = timer_disabled
+                ? "Mission timer disabled (frozen across stages)"
+                : "Mission timer re-enabled";
+        }
+        ImGui::SetItemTooltip("Freezes active mission countdowns across stages, even when the overlay menu is hidden");
+
+        if (const std::optional<MissionTimerSnapshot> mission = Bridge::ReadMissionTimerSnapshot(); mission.has_value())
+        {
+            const char* const name = mission->mission_name.empty() ? "<unnamed>" : mission->mission_name.c_str();
+            const std::string countdown = mission->sunday_drive
+                ? "Sunday Drive"
+                : format_countdown(mission->time_left_ms);
+
+            ImGui::Text("%s | Stage %d/%d | %s%s",
+                name,
+                mission->stage_index + 1,
+                mission->num_stages,
+                countdown.c_str(),
+                (mission->has_timer && mission->timer_disabled) ? " [LOCKED]" : "");
+
+            if (!mission->has_timer)
+            {
+                ImGui::BeginDisabled();
+            }
+            if (ImGui::Button("+30s"))
+            {
+                if (Bridge::AddMissionTimeSeconds(30)) g_State.status_message = "Added 30s to mission timer";
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+1m"))
+            {
+                if (Bridge::AddMissionTimeSeconds(60)) g_State.status_message = "Added 1m to mission timer";
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+5m"))
+            {
+                if (Bridge::AddMissionTimeSeconds(300)) g_State.status_message = "Added 5m to mission timer";
+            }
+            if (!mission->has_timer)
+            {
+                ImGui::EndDisabled();
+            }
+        }
+        else
+        {
+            ImGui::TextDisabled("No active mission");
         }
 
         ImGui::SeparatorText("Hit & Run");
