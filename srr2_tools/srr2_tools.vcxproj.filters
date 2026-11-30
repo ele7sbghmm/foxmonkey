@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Integration">
+      <UniqueIdentifier>{D1E2F3A4-1111-2222-3333-444455556666}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Bridge">
+      <UniqueIdentifier>{D1E2F3A4-2222-3333-4444-555566667777}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="UI">
+      <UniqueIdentifier>{D1E2F3A4-3333-4444-5555-666677778888}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="srr2_tools.h">
+      <Filter>Integration</Filter>
+    </ClInclude>
+    <ClInclude Include="bridge\avatar_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="bridge\character_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="bridge\world_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\avatar_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\characters_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\triggers_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\world_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="srr2_tools.cpp">
+      <Filter>Integration</Filter>
+    </ClCompile>
+    <ClCompile Include="bridge\avatar_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="bridge\character_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="bridge\world_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\avatar_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\characters_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\triggers_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\world_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+  </ItemGroup>
+</Project>
