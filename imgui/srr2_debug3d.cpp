@@ -173,8 +173,10 @@ namespace Srr2ImGui::Debug3D
             CameraParams camera{};
             bool has_camera = false;
             bool depth_test = true;
-            std::vector<DebugVertex> tri_vertices;
-            std::vector<DebugVertex> line_vertices;
+            std::vector<DebugVertex> z_tris;
+            std::vector<DebugVertex> z_lines;
+            std::vector<DebugVertex> xray_tris;
+            std::vector<DebugVertex> xray_lines;
             BatchBuffer tri_buffer;
             BatchBuffer line_buffer;
             BatchStats last_stats{};
@@ -193,28 +195,31 @@ namespace Srr2ImGui::Debug3D
     void AddLine(const Vec3& a, const Vec3& b, std::uint32_t abgr_color)
     {
         const D3DCOLOR col = to_dx8_argb(abgr_color);
-        g_State.line_vertices.push_back(DebugVertex{ a.x, a.y, a.z, col });
-        g_State.line_vertices.push_back(DebugVertex{ b.x, b.y, b.z, col });
+        auto& dst = g_State.depth_test ? g_State.z_lines : g_State.xray_lines;
+        dst.push_back(DebugVertex{ a.x, a.y, a.z, col });
+        dst.push_back(DebugVertex{ b.x, b.y, b.z, col });
     }
 
     void AddTriangle(const Vec3& a, const Vec3& b, const Vec3& c, std::uint32_t abgr_color)
     {
         const D3DCOLOR col = to_dx8_argb(abgr_color);
-        g_State.tri_vertices.push_back(DebugVertex{ a.x, a.y, a.z, col });
-        g_State.tri_vertices.push_back(DebugVertex{ b.x, b.y, b.z, col });
-        g_State.tri_vertices.push_back(DebugVertex{ c.x, c.y, c.z, col });
+        auto& dst = g_State.depth_test ? g_State.z_tris : g_State.xray_tris;
+        dst.push_back(DebugVertex{ a.x, a.y, a.z, col });
+        dst.push_back(DebugVertex{ b.x, b.y, b.z, col });
+        dst.push_back(DebugVertex{ c.x, c.y, c.z, col });
     }
 
     void AddQuad(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, std::uint32_t abgr_color)
     {
         const D3DCOLOR col = to_dx8_argb(abgr_color);
-        g_State.tri_vertices.push_back(DebugVertex{ a.x, a.y, a.z, col });
-        g_State.tri_vertices.push_back(DebugVertex{ b.x, b.y, b.z, col });
-        g_State.tri_vertices.push_back(DebugVertex{ c.x, c.y, c.z, col });
+        auto& dst = g_State.depth_test ? g_State.z_tris : g_State.xray_tris;
+        dst.push_back(DebugVertex{ a.x, a.y, a.z, col });
+        dst.push_back(DebugVertex{ b.x, b.y, b.z, col });
+        dst.push_back(DebugVertex{ c.x, c.y, c.z, col });
 
-        g_State.tri_vertices.push_back(DebugVertex{ a.x, a.y, a.z, col });
-        g_State.tri_vertices.push_back(DebugVertex{ c.x, c.y, c.z, col });
-        g_State.tri_vertices.push_back(DebugVertex{ d.x, d.y, d.z, col });
+        dst.push_back(DebugVertex{ a.x, a.y, a.z, col });
+        dst.push_back(DebugVertex{ c.x, c.y, c.z, col });
+        dst.push_back(DebugVertex{ d.x, d.y, d.z, col });
     }
 
     BatchStats LastFrameStats() noexcept
@@ -227,14 +232,18 @@ namespace Srr2ImGui::Debug3D
         void ResetFrame() noexcept
         {
             g_State.has_camera = false;
-            g_State.tri_vertices.clear();
-            g_State.line_vertices.clear();
+            g_State.z_tris.clear();
+            g_State.z_lines.clear();
+            g_State.xray_tris.clear();
+            g_State.xray_lines.clear();
             g_State.last_stats = BatchStats{};
         }
 
         bool HasPendingGeometry() noexcept
         {
-            return g_State.has_camera && (!g_State.tri_vertices.empty() || !g_State.line_vertices.empty());
+            return g_State.has_camera &&
+                (!g_State.z_tris.empty() || !g_State.z_lines.empty() ||
+                 !g_State.xray_tris.empty() || !g_State.xray_lines.empty());
         }
 
         void Flush(void* d3d_device) noexcept
@@ -249,16 +258,6 @@ namespace Srr2ImGui::Debug3D
 
             D3DSURFACE_DESC rt_desc{};
             if (FAILED(rt->GetDesc(&rt_desc)) || rt_desc.Width == 0 || rt_desc.Height == 0)
-                return;
-
-            const UINT tri_count = static_cast<UINT>(g_State.tri_vertices.size() / 3u);
-            const UINT line_count = static_cast<UINT>(g_State.line_vertices.size() / 2u);
-            if (tri_count == 0 && line_count == 0)
-                return;
-
-            const bool have_tris = tri_count > 0 && g_State.tri_buffer.upload(device, g_State.tri_vertices, kInitialTriVertices);
-            const bool have_lines = line_count > 0 && g_State.line_buffer.upload(device, g_State.line_vertices, kInitialLineVertices);
-            if (!have_tris && !have_lines)
                 return;
 
             StateBlockGuard state_guard;
@@ -311,7 +310,6 @@ namespace Srr2ImGui::Debug3D
             device->SetPixelShader(0);
             device->SetVertexShader(kDebugVertexFvf);
             device->SetTexture(0, nullptr);
-            device->SetRenderState(D3DRS_ZENABLE, g_State.depth_test ? D3DZB_TRUE : D3DZB_FALSE);
             device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
             device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
             device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
@@ -335,22 +333,44 @@ namespace Srr2ImGui::Debug3D
             device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
             device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 
+            int total_tris = 0;
+            int total_lines = 0;
             int draw_calls = 0;
-            if (have_tris)
-            {
-                device->SetStreamSource(0, g_State.tri_buffer.vb.get(), sizeof(DebugVertex));
-                device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, tri_count);
-                g_State.last_stats.triangle_count = static_cast<int>(tri_count);
-                ++draw_calls;
-            }
-            if (have_lines)
-            {
-                device->SetStreamSource(0, g_State.line_buffer.vb.get(), sizeof(DebugVertex));
-                device->DrawPrimitive(D3DPT_LINELIST, 0, line_count);
-                g_State.last_stats.line_count = static_cast<int>(line_count);
-                ++draw_calls;
-            }
-            g_State.last_stats.draw_calls = draw_calls;
+
+            const auto flush_pass = [&](const std::vector<DebugVertex>& tris, const std::vector<DebugVertex>& lines, DWORD z_enable) noexcept {
+                const UINT tri_count = static_cast<UINT>(tris.size() / 3u);
+                const UINT line_count = static_cast<UINT>(lines.size() / 2u);
+                if (tri_count == 0 && line_count == 0)
+                {
+                    return;
+                }
+
+                device->SetRenderState(D3DRS_ZENABLE, z_enable);
+
+                if (tri_count > 0 && g_State.tri_buffer.upload(device, tris, kInitialTriVertices))
+                {
+                    device->SetStreamSource(0, g_State.tri_buffer.vb.get(), sizeof(DebugVertex));
+                    device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, tri_count);
+                    total_tris += static_cast<int>(tri_count);
+                    ++draw_calls;
+                }
+                if (line_count > 0 && g_State.line_buffer.upload(device, lines, kInitialLineVertices))
+                {
+                    device->SetStreamSource(0, g_State.line_buffer.vb.get(), sizeof(DebugVertex));
+                    device->DrawPrimitive(D3DPT_LINELIST, 0, line_count);
+                    total_lines += static_cast<int>(line_count);
+                    ++draw_calls;
+                }
+            };
+
+            flush_pass(g_State.z_tris, g_State.z_lines, D3DZB_TRUE);
+            flush_pass(g_State.xray_tris, g_State.xray_lines, D3DZB_FALSE);
+
+            g_State.last_stats = BatchStats{
+                .triangle_count = total_tris,
+                .line_count = total_lines,
+                .draw_calls = draw_calls,
+            };
 
             device->SetStreamSource(0, last_vb.get(), last_stride);
             device->SetVertexShader(last_vshader);

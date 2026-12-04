@@ -67,8 +67,19 @@ namespace Srr2Tools::Bridge
         }
     }
 
+    using TriggerId = std::uintptr_t;
+
+    enum class TriggerLocatorFlag : std::uint8_t
+    {
+        Active = 0,
+        Drawn,
+        Used,
+        Interior
+    };
+
     struct TriggerSnapshot
     {
+        TriggerId id = 0;
         std::string label;
         std::string volume_name;
         TriggerKind kind = TriggerKind::Other;
@@ -81,6 +92,25 @@ namespace Srr2Tools::Bridge
         Vec3 extents{ 1.0f, 1.0f, 1.0f };
         bool active = false;
         bool player_inside = false;
+    };
+
+    struct TriggerDetail
+    {
+        TriggerSnapshot summary{};
+        int tracker_index = -1;
+        bool has_locator = false;
+        std::string locator_name;
+        std::string locator_type;
+        std::string event_type;
+        std::uint32_t locator_id = 0;
+        std::uint32_t locator_data = 0;
+        bool flag_active = false;
+        bool flag_drawn = false;
+        bool flag_used = false;
+        bool flag_interior = false;
+        bool player_entered = false;
+        int num_locator_triggers = 0;
+        float bounding_radius = 0.0f;
     };
 
     struct HitnRunSnapshot
@@ -114,8 +144,52 @@ namespace Srr2Tools::Bridge
         bool timer_disabled = false;
     };
 
+    enum class TalkToIconType : std::uint8_t
+    {
+        Exclamation = 0,
+        Gift = 1,
+        Door = 2
+    };
+
+    struct TalkToTriggerDefaults
+    {
+        float trigger_radius = 1.3f;
+        float y_offset = 0.0f;
+        TalkToIconType icon_type = TalkToIconType::Exclamation;
+        bool override_script_values = false;
+    };
+
+    struct BonusTalkToTriggerDefaults
+    {
+        float trigger_radius = 1.3f;
+        float y_offset = 0.0f;
+        float approach_radius = 5.0f;
+    };
+
+    struct TrafficAndPedsSnapshot
+    {
+        bool traffic_available = false;
+        bool traffic_enabled = false;
+        int active_traffic = 0;
+        int max_traffic = 0;
+        int max_traffic_cap = 5;
+
+        bool peds_available = false;
+        bool peds_enabled = false;
+        int active_peds = 0;
+        int max_peds = 7;
+    };
+
     [[nodiscard]] std::optional<CameraSnapshot> ReadActiveCamera() noexcept;
     [[nodiscard]] std::vector<TriggerSnapshot> ReadTriggers(bool include_non_talk = false) noexcept;
+    [[nodiscard]] std::optional<TriggerDetail> ReadTriggerDetail(TriggerId id) noexcept;
+    [[nodiscard]] bool SetTriggerPosition(TriggerId id, const Vec3& position) noexcept;
+    [[nodiscard]] bool SetTriggerRadius(TriggerId id, float radius) noexcept;
+    [[nodiscard]] bool SetTriggerExtents(TriggerId id, const Vec3& extents) noexcept;
+    [[nodiscard]] bool RotateTriggerBoxYaw(TriggerId id, float delta_degrees) noexcept;
+    [[nodiscard]] bool ResetTriggerBoxAxes(TriggerId id) noexcept;
+    [[nodiscard]] bool SetTriggerLocatorFlag(TriggerId id, TriggerLocatorFlag flag, bool value) noexcept;
+    [[nodiscard]] bool FireTriggerNow(TriggerId id, bool enter) noexcept;
 
     [[nodiscard]] std::optional<HitnRunSnapshot> ReadHitnRunSnapshot() noexcept;
     [[nodiscard]] bool SetHitnRunValue(float value) noexcept;
@@ -138,4 +212,21 @@ namespace Srr2Tools::Bridge
     void SetMissionTimerDisabled(bool disabled) noexcept;
     [[nodiscard]] bool AddMissionTimeSeconds(int delta_seconds) noexcept;
     void TickMissionTimerLock() noexcept;
+
+    [[nodiscard]] TalkToTriggerDefaults GetTalkToTriggerDefaults() noexcept;
+    void SetTalkToTriggerDefaults(const TalkToTriggerDefaults& defaults) noexcept;
+    void ResetTalkToTriggerDefaults() noexcept;
+    int ApplyDefaultRadiusToActiveTalkToTriggers(bool include_bonus = false) noexcept;
+
+    [[nodiscard]] BonusTalkToTriggerDefaults GetBonusTalkToTriggerDefaults() noexcept;
+    void SetBonusTalkToTriggerDefaults(const BonusTalkToTriggerDefaults& defaults) noexcept;
+    void ResetBonusTalkToTriggerDefaults() noexcept;
+    int ApplyDefaultRadiusToActiveBonusTalkTriggers() noexcept;
+
+    [[nodiscard]] TrafficAndPedsSnapshot ReadTrafficAndPedsSnapshot() noexcept;
+    [[nodiscard]] bool SetTrafficSpawningEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool SetMaxTrafficCount(int max_traffic) noexcept;
+    [[nodiscard]] bool ClearAllTraffic() noexcept;
+    [[nodiscard]] bool SetPedSpawningEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool RemoveAllPeds() noexcept;
 }

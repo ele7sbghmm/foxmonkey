@@ -9,8 +9,10 @@
 #include <meta/triggerlocator.h>
 #include <meta/triggervolume.h>
 #include <meta/triggervolumetracker.h>
+#include <mission/bonusmissioninfo.h>
 #include <mission/gameplaymanager.h>
 #include <mission/mission.h>
+#include <mission/objectives/talktoobjective.h>
 #include <p3d/camera.hpp>
 #include <p3d/view.hpp>
 #include <render/RenderManager/RenderManager.h>
@@ -19,11 +21,16 @@
 #include <worldsim/avatarmanager.h>
 #include <worldsim/coins/coinmanager.h>
 #include <worldsim/hitnrunmanager.h>
+#include <worldsim/ped/pedestrianmanager.h>
 #include <worldsim/redbrick/vehicle.h>
+#include <worldsim/traffic/trafficmanager.h>
 #include <worldsim/vehiclecentral.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <numbers>
 
 namespace Srr2Tools::Bridge
 {
@@ -158,6 +165,143 @@ namespace Srr2Tools::Bridge
             }
             return resolve_gameplay_vehicle();
         }
+
+        [[nodiscard]] TriggerSnapshot fill_trigger_snapshot(TriggerVolume& vol, TriggerKind kind) noexcept
+        {
+            TriggerSnapshot snap{};
+            snap.id = reinterpret_cast<TriggerId>(&vol);
+            snap.kind = kind;
+            snap.position = to_vec3(vol.GetPosition());
+            snap.active = vol.IsActive();
+            snap.player_inside = vol.IsPlayerTracking(0);
+
+            if (const char* const vname = vol.GetName(); vname != nullptr)
+            {
+                snap.volume_name = vname;
+            }
+
+            if (TriggerLocator* const loc = vol.GetLocator(); loc != nullptr && loc->GetName() != nullptr && loc->GetName()[0] != '\0')
+            {
+                snap.label = loc->GetName();
+            }
+            else
+            {
+                snap.label = snap.volume_name;
+            }
+
+            if (vol.GetType() == TriggerVolume::SPHERE)
+            {
+                const auto* const sphere = static_cast<const SphereTriggerVolume*>(&vol);
+                snap.shape = TriggerShape::Sphere;
+                snap.radius = sphere->GetSphereRadius();
+            }
+            else
+            {
+                const auto* const rect = static_cast<const RectTriggerVolume*>(&vol);
+                snap.shape = TriggerShape::Box;
+                snap.axis_x = to_vec3(rect->GetAxisX());
+                snap.axis_y = to_vec3(rect->GetAxisY());
+                snap.axis_z = to_vec3(rect->GetAxisZ());
+                snap.extents = Vec3{ rect->GetExtentX(), rect->GetExtentY(), rect->GetExtentZ() };
+            }
+
+            return snap;
+        }
+
+        [[nodiscard]] TriggerVolume* find_live_trigger(TriggerId id, int* out_index = nullptr) noexcept
+        {
+            if (out_index != nullptr)
+            {
+                *out_index = -1;
+            }
+
+            if (id == 0 || !IsAvatarWorldActive())
+            {
+                return nullptr;
+            }
+
+            TriggerVolumeTracker* const tracker = GetTriggerVolumeTracker();
+            if (tracker == nullptr)
+            {
+                return nullptr;
+            }
+
+            const unsigned int count = tracker->GetNumTriggers();
+            for (unsigned int i = 0; i < count; ++i)
+            {
+                TriggerVolume* const vol = tracker->GetTrigger(i);
+                if (vol != nullptr && reinterpret_cast<TriggerId>(vol) == id)
+                {
+                    if (out_index != nullptr)
+                    {
+                        *out_index = static_cast<int>(i);
+                    }
+                    return vol;
+                }
+            }
+
+            return nullptr;
+        }
+
+        [[nodiscard]] const char* locator_type_name(LocatorType::Type type) noexcept
+        {
+            const int idx = static_cast<int>(type);
+            if (idx >= 0 && idx < LocatorType::NUM_TYPES)
+            {
+                return LocatorType::Name[idx];
+            }
+            return "Unknown";
+        }
+
+        [[nodiscard]] const char* locator_event_name(LocatorEvent::Event evt) noexcept
+        {
+            switch (evt)
+            {
+            case LocatorEvent::DYNAMIC_ZONE:
+                return "Dynamic Zone";
+            case LocatorEvent::OCCLUSION_ZONE:
+                return "Occlusion Zone";
+            case LocatorEvent::CAR_DOOR:
+                return "Car Door";
+            case LocatorEvent::ACTION_BUTTON:
+                return "Action Button";
+            case LocatorEvent::INTERIOR_ENTRANCE:
+                return "Interior Entrance";
+            case LocatorEvent::GENERIC_BUTTON_HANDLER_EVENT:
+                return "Talk / Generic Button";
+            case LocatorEvent::FOUNTAIN_JUMP:
+                return "Jump on Fountain";
+            case LocatorEvent::LOAD_PED_MODEL_GROUP:
+                return "Load Pedestrian Model Group";
+            case LocatorEvent::GAG:
+                return "Gag";
+            default:
+                break;
+            }
+
+            const int idx = static_cast<int>(evt);
+            if (idx >= 0 && idx < static_cast<int>(LocatorEvent::SPECIAL))
+            {
+                return LocatorEvent::Name[idx];
+            }
+            return "Unknown";
+        }
+
+        [[nodiscard]] Locator::Flag to_locator_flag(TriggerLocatorFlag flag) noexcept
+        {
+            switch (flag)
+            {
+            case TriggerLocatorFlag::Active:
+                return Locator::ACTIVE;
+            case TriggerLocatorFlag::Drawn:
+                return Locator::DRAWN;
+            case TriggerLocatorFlag::Used:
+                return Locator::USED;
+            case TriggerLocatorFlag::Interior:
+            default:
+                return Locator::INTERIOR;
+            }
+        }
     }
 
     std::optional<CameraSnapshot> ReadActiveCamera() noexcept
@@ -246,46 +390,183 @@ namespace Srr2Tools::Bridge
                 continue;
             }
 
-            TriggerSnapshot snap{};
-            snap.kind = kind;
-            snap.position = to_vec3(vol->GetPosition());
-            snap.active = vol->IsActive();
-            snap.player_inside = vol->IsPlayerTracking(0);
-
-            if (const char* const vname = vol->GetName(); vname != nullptr)
-            {
-                snap.volume_name = vname;
-            }
-
-            if (TriggerLocator* const loc = vol->GetLocator(); loc != nullptr && loc->GetName() != nullptr && loc->GetName()[0] != '\0')
-            {
-                snap.label = loc->GetName();
-            }
-            else
-            {
-                snap.label = snap.volume_name;
-            }
-
-            if (vol->GetType() == TriggerVolume::SPHERE)
-            {
-                const auto* const sphere = static_cast<const SphereTriggerVolume*>(vol);
-                snap.shape = TriggerShape::Sphere;
-                snap.radius = sphere->GetSphereRadius();
-            }
-            else
-            {
-                const auto* const rect = static_cast<const RectTriggerVolume*>(vol);
-                snap.shape = TriggerShape::Box;
-                snap.axis_x = to_vec3(rect->GetAxisX());
-                snap.axis_y = to_vec3(rect->GetAxisY());
-                snap.axis_z = to_vec3(rect->GetAxisZ());
-                snap.extents = Vec3{ rect->GetExtentX(), rect->GetExtentY(), rect->GetExtentZ() };
-            }
-
-            out.push_back(std::move(snap));
+            out.push_back(fill_trigger_snapshot(*vol, kind));
         }
 
         return out;
+    }
+
+    std::optional<TriggerDetail> ReadTriggerDetail(TriggerId id) noexcept
+    {
+        int tracker_index = -1;
+        TriggerVolume* const vol = find_live_trigger(id, &tracker_index);
+        if (vol == nullptr)
+        {
+            return std::nullopt;
+        }
+
+        TriggerDetail detail{};
+        const TriggerKind kind = classify_trigger(*vol);
+        detail.summary = fill_trigger_snapshot(*vol, kind);
+        detail.tracker_index = tracker_index;
+
+        rmt::Sphere bound{};
+        vol->GetBoundingSphere(&bound);
+        detail.bounding_radius = bound.radius;
+
+        if (TriggerLocator* const loc = vol->GetLocator(); loc != nullptr)
+        {
+            detail.has_locator = true;
+            if (const char* const lname = loc->GetName(); lname != nullptr)
+            {
+                detail.locator_name = lname;
+            }
+            const LocatorType::Type loc_type = loc->GetDataType();
+            detail.locator_type = locator_type_name(loc_type);
+            if (loc_type == LocatorType::EVENT)
+            {
+                const auto* const evt = static_cast<const EventLocator*>(loc);
+                detail.event_type = locator_event_name(evt->GetEventType());
+            }
+            detail.locator_id = loc->GetID();
+            detail.locator_data = loc->GetData();
+            detail.flag_active = loc->GetFlag(Locator::ACTIVE);
+            detail.flag_drawn = loc->GetFlag(Locator::DRAWN);
+            detail.flag_used = loc->GetFlag(Locator::USED);
+            detail.flag_interior = loc->GetFlag(Locator::INTERIOR);
+            detail.player_entered = loc->GetPlayerEntered();
+            detail.num_locator_triggers = static_cast<int>(loc->GetNumTriggers());
+        }
+
+        return detail;
+    }
+
+    bool SetTriggerPosition(TriggerId id, const Vec3& position) noexcept
+    {
+        TriggerVolume* const vol = find_live_trigger(id);
+        if (vol == nullptr)
+        {
+            return false;
+        }
+
+        if (vol->GetType() == TriggerVolume::RECTANGLE)
+        {
+            auto* const rect = static_cast<RectTriggerVolume*>(vol);
+            rmt::Matrix m;
+            m.Identity();
+            m.Row(0) = rect->GetAxisX();
+            m.Row(1) = rect->GetAxisY();
+            m.Row(2) = rect->GetAxisZ();
+            m.Row(3) = rmt::Vector(position.x, position.y, position.z);
+            rect->SetTransform(m);
+        }
+        else
+        {
+            vol->SetPosition(rmt::Vector(position.x, position.y, position.z));
+        }
+
+        return true;
+    }
+
+    bool SetTriggerRadius(TriggerId id, float radius) noexcept
+    {
+        TriggerVolume* const vol = find_live_trigger(id);
+        if (vol == nullptr || vol->GetType() != TriggerVolume::SPHERE)
+        {
+            return false;
+        }
+
+        const float clamped = std::clamp(radius, 0.05f, 500.0f);
+        static_cast<SphereTriggerVolume*>(vol)->SetSphereRadius(clamped);
+        return true;
+    }
+
+    bool SetTriggerExtents(TriggerId id, const Vec3& extents) noexcept
+    {
+        TriggerVolume* const vol = find_live_trigger(id);
+        if (vol == nullptr || vol->GetType() != TriggerVolume::RECTANGLE)
+        {
+            return false;
+        }
+
+        auto* const rect = static_cast<RectTriggerVolume*>(vol);
+        rect->SetExtentX(std::clamp(extents.x, 0.05f, 500.0f));
+        rect->SetExtentY(std::clamp(extents.y, 0.05f, 500.0f));
+        rect->SetExtentZ(std::clamp(extents.z, 0.05f, 500.0f));
+        return true;
+    }
+
+    bool RotateTriggerBoxYaw(TriggerId id, float delta_degrees) noexcept
+    {
+        TriggerVolume* const vol = find_live_trigger(id);
+        if (vol == nullptr || vol->GetType() != TriggerVolume::RECTANGLE)
+        {
+            return false;
+        }
+
+        auto* const rect = static_cast<RectTriggerVolume*>(vol);
+        const float rad = delta_degrees * (std::numbers::pi_v<float> / 180.0f);
+        const float c = std::cos(rad);
+        const float s = std::sin(rad);
+
+        const auto rotate_y = [c, s](const rmt::Vector& v) noexcept {
+            return rmt::Vector(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+        };
+
+        rmt::Matrix m;
+        m.Identity();
+        m.Row(0) = rotate_y(rect->GetAxisX());
+        m.Row(1) = rotate_y(rect->GetAxisY());
+        m.Row(2) = rotate_y(rect->GetAxisZ());
+        m.Row(3) = rect->GetPosition();
+        rect->SetTransform(m);
+        return true;
+    }
+
+    bool ResetTriggerBoxAxes(TriggerId id) noexcept
+    {
+        TriggerVolume* const vol = find_live_trigger(id);
+        if (vol == nullptr || vol->GetType() != TriggerVolume::RECTANGLE)
+        {
+            return false;
+        }
+
+        auto* const rect = static_cast<RectTriggerVolume*>(vol);
+        rmt::Matrix m;
+        m.Identity();
+        m.Row(3) = rect->GetPosition();
+        rect->SetTransform(m);
+        return true;
+    }
+
+    bool SetTriggerLocatorFlag(TriggerId id, TriggerLocatorFlag flag, bool value) noexcept
+    {
+        TriggerVolume* const vol = find_live_trigger(id);
+        if (vol == nullptr)
+        {
+            return false;
+        }
+
+        TriggerLocator* const loc = vol->GetLocator();
+        if (loc == nullptr)
+        {
+            return false;
+        }
+
+        loc->SetFlag(to_locator_flag(flag), value);
+        return true;
+    }
+
+    bool FireTriggerNow(TriggerId id, bool enter) noexcept
+    {
+        TriggerVolume* const vol = find_live_trigger(id);
+        if (vol == nullptr)
+        {
+            return false;
+        }
+
+        vol->Trigger(0, enter);
+        return true;
     }
 
     std::optional<HitnRunSnapshot> ReadHitnRunSnapshot() noexcept
@@ -684,5 +965,237 @@ namespace Srr2Tools::Bridge
         }
 
         mission->SetMissionTime(g_MissionTimerLock.locked_ms);
+    }
+
+    TalkToTriggerDefaults GetTalkToTriggerDefaults() noexcept
+    {
+        return TalkToTriggerDefaults{
+            .trigger_radius = TalkToObjective::GetDefaultTriggerRadius(),
+            .y_offset = TalkToObjective::GetDefaultYOffset(),
+            .icon_type = static_cast<TalkToIconType>(TalkToObjective::GetDefaultIconType()),
+            .override_script_values = TalkToObjective::GetOverrideScriptValues(),
+        };
+    }
+
+    void SetTalkToTriggerDefaults(const TalkToTriggerDefaults& defaults) noexcept
+    {
+        TalkToObjective::SetDefaultTriggerRadius(std::clamp(defaults.trigger_radius, 0.05f, 500.0f));
+        TalkToObjective::SetDefaultYOffset(std::clamp(defaults.y_offset, -50.0f, 50.0f));
+
+        TalkToObjective::IconType icon = TalkToObjective::EXCLAMATION;
+        switch (defaults.icon_type)
+        {
+        case TalkToIconType::Gift:
+            icon = TalkToObjective::GIFT;
+            break;
+        case TalkToIconType::Door:
+            icon = TalkToObjective::DOOR;
+            break;
+        case TalkToIconType::Exclamation:
+        default:
+            icon = TalkToObjective::EXCLAMATION;
+            break;
+        }
+        TalkToObjective::SetDefaultIconType(icon);
+        TalkToObjective::SetOverrideScriptValues(defaults.override_script_values);
+    }
+
+    void ResetTalkToTriggerDefaults() noexcept
+    {
+        TalkToObjective::SetDefaultTriggerRadius(1.3f);
+        TalkToObjective::SetDefaultYOffset(0.0f);
+        TalkToObjective::SetDefaultIconType(TalkToObjective::EXCLAMATION);
+        TalkToObjective::SetOverrideScriptValues(false);
+    }
+
+    int ApplyDefaultRadiusToActiveTalkToTriggers(bool include_bonus) noexcept
+    {
+        if (!IsAvatarWorldActive())
+        {
+            return 0;
+        }
+
+        TriggerVolumeTracker* const tracker = GetTriggerVolumeTracker();
+        if (tracker == nullptr)
+        {
+            return 0;
+        }
+
+        const float target_radius = TalkToObjective::GetDefaultTriggerRadius();
+        int updated = 0;
+
+        const unsigned int count = tracker->GetNumTriggers();
+        for (unsigned int i = 0; i < count; ++i)
+        {
+            TriggerVolume* const vol = tracker->GetTrigger(i);
+            if (vol == nullptr || vol->GetType() != TriggerVolume::SPHERE)
+            {
+                continue;
+            }
+
+            const TriggerKind kind = classify_trigger(*vol);
+            if (kind != TriggerKind::TalkTo && !(include_bonus && kind == TriggerKind::BonusTalk))
+            {
+                continue;
+            }
+
+            static_cast<SphereTriggerVolume*>(vol)->SetSphereRadius(target_radius);
+            ++updated;
+        }
+
+        return updated;
+    }
+
+    BonusTalkToTriggerDefaults GetBonusTalkToTriggerDefaults() noexcept
+    {
+        return BonusTalkToTriggerDefaults{
+            .trigger_radius = BonusMissionInfo::GetDefaultTriggerRadius(),
+            .y_offset = BonusMissionInfo::GetDefaultYOffset(),
+            .approach_radius = BonusMissionInfo::GetDefaultApproachRadius(),
+        };
+    }
+
+    void SetBonusTalkToTriggerDefaults(const BonusTalkToTriggerDefaults& defaults) noexcept
+    {
+        BonusMissionInfo::SetDefaultTriggerRadius(std::clamp(defaults.trigger_radius, 0.05f, 500.0f));
+        BonusMissionInfo::SetDefaultYOffset(std::clamp(defaults.y_offset, -50.0f, 50.0f));
+        BonusMissionInfo::SetDefaultApproachRadius(std::clamp(defaults.approach_radius, 0.05f, 500.0f));
+    }
+
+    void ResetBonusTalkToTriggerDefaults() noexcept
+    {
+        BonusMissionInfo::SetDefaultTriggerRadius(1.3f);
+        BonusMissionInfo::SetDefaultYOffset(0.0f);
+        BonusMissionInfo::SetDefaultApproachRadius(5.0f);
+    }
+
+    int ApplyDefaultRadiusToActiveBonusTalkTriggers() noexcept
+    {
+        if (!IsAvatarWorldActive())
+        {
+            return 0;
+        }
+
+        TriggerVolumeTracker* const tracker = GetTriggerVolumeTracker();
+        if (tracker == nullptr)
+        {
+            return 0;
+        }
+
+        const float target_radius = BonusMissionInfo::GetDefaultTriggerRadius();
+        int updated = 0;
+
+        const unsigned int count = tracker->GetNumTriggers();
+        for (unsigned int i = 0; i < count; ++i)
+        {
+            TriggerVolume* const vol = tracker->GetTrigger(i);
+            if (vol == nullptr || vol->GetType() != TriggerVolume::SPHERE)
+            {
+                continue;
+            }
+
+            if (classify_trigger(*vol) != TriggerKind::BonusTalk)
+            {
+                continue;
+            }
+
+            static_cast<SphereTriggerVolume*>(vol)->SetSphereRadius(target_radius);
+            ++updated;
+        }
+
+        return updated;
+    }
+
+    TrafficAndPedsSnapshot ReadTrafficAndPedsSnapshot() noexcept
+    {
+        TrafficAndPedsSnapshot snap{};
+        if (!IsAvatarWorldActive())
+        {
+            return snap;
+        }
+
+        if (TrafficManager::mInstance != nullptr)
+        {
+            TrafficManager* const tm = TrafficManager::GetInstance();
+            snap.traffic_available = true;
+            snap.traffic_enabled = tm->IsTrafficEnabled();
+            snap.active_traffic = tm->GetNumTraffic();
+            snap.max_traffic = tm->GetMaxTraffic();
+            snap.max_traffic_cap = TrafficManager::GetMaxTrafficCap();
+        }
+
+        if (PedestrianManager::mInstance != nullptr)
+        {
+            PedestrianManager* const pm = PedestrianManager::GetInstance();
+            snap.peds_available = true;
+            snap.peds_enabled = pm->IsAddingPedsAllowed();
+            snap.active_peds = pm->mActivePeds.GetNumElems();
+            snap.max_peds = PedestrianManager::GetMaxPedestrians();
+        }
+
+        return snap;
+    }
+
+    bool SetTrafficSpawningEnabled(bool enabled) noexcept
+    {
+        if (!IsAvatarWorldActive() || TrafficManager::mInstance == nullptr)
+        {
+            return false;
+        }
+
+        TrafficManager* const tm = TrafficManager::GetInstance();
+        if (enabled)
+        {
+            tm->EnableTraffic();
+        }
+        else
+        {
+            tm->DisableTraffic();
+        }
+        return true;
+    }
+
+    bool SetMaxTrafficCount(int max_traffic) noexcept
+    {
+        if (!IsAvatarWorldActive() || TrafficManager::mInstance == nullptr)
+        {
+            return false;
+        }
+
+        TrafficManager::GetInstance()->SetMaxTraffic(std::clamp(max_traffic, 0, TrafficManager::GetMaxTrafficCap()));
+        return true;
+    }
+
+    bool ClearAllTraffic() noexcept
+    {
+        if (!IsAvatarWorldActive() || TrafficManager::mInstance == nullptr)
+        {
+            return false;
+        }
+
+        TrafficManager::GetInstance()->ClearTrafficInSphere(rmt::Sphere(rmt::Vector(0.0f, 0.0f, 0.0f), 100000.0f));
+        return true;
+    }
+
+    bool SetPedSpawningEnabled(bool enabled) noexcept
+    {
+        if (!IsAvatarWorldActive() || PedestrianManager::mInstance == nullptr)
+        {
+            return false;
+        }
+
+        PedestrianManager::GetInstance()->AllowAddingPeds(enabled);
+        return true;
+    }
+
+    bool RemoveAllPeds() noexcept
+    {
+        if (!IsAvatarWorldActive() || PedestrianManager::mInstance == nullptr)
+        {
+            return false;
+        }
+
+        PedestrianManager::GetInstance()->RemoveAllPeds();
+        return true;
     }
 }

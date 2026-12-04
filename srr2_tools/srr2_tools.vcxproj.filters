@@ -15,10 +15,25 @@
     <ClInclude Include="srr2_tools.h">
       <Filter>Integration</Filter>
     </ClInclude>
+    <ClInclude Include="bridge\affinity_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
     <ClInclude Include="bridge\avatar_bridge.h">
       <Filter>Bridge</Filter>
     </ClInclude>
     <ClInclude Include="bridge\character_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="bridge\collision_area_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="bridge\mission_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="bridge\phys_bridge.h">
+      <Filter>Bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="bridge\vehicle_bridge.h">
       <Filter>Bridge</Filter>
     </ClInclude>
     <ClInclude Include="bridge\world_bridge.h">
@@ -30,7 +45,19 @@
     <ClInclude Include="ui\characters_window.h">
       <Filter>UI</Filter>
     </ClInclude>
+    <ClInclude Include="ui\collision_areas_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\mission_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\phys_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
     <ClInclude Include="ui\triggers_window.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\vehicles_window.h">
       <Filter>UI</Filter>
     </ClInclude>
     <ClInclude Include="ui\world_window.h">
@@ -41,10 +68,25 @@
     <ClCompile Include="srr2_tools.cpp">
       <Filter>Integration</Filter>
     </ClCompile>
+    <ClCompile Include="bridge\affinity_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
     <ClCompile Include="bridge\avatar_bridge.cpp">
       <Filter>Bridge</Filter>
     </ClCompile>
     <ClCompile Include="bridge\character_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="bridge\collision_area_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="bridge\mission_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="bridge\phys_bridge.cpp">
+      <Filter>Bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="bridge\vehicle_bridge.cpp">
       <Filter>Bridge</Filter>
     </ClCompile>
     <ClCompile Include="bridge\world_bridge.cpp">
@@ -56,7 +98,19 @@
     <ClCompile Include="ui\characters_window.cpp">
       <Filter>UI</Filter>
     </ClCompile>
+    <ClCompile Include="ui\collision_areas_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\mission_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\phys_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
     <ClCompile Include="ui\triggers_window.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\vehicles_window.cpp">
       <Filter>UI</Filter>
     </ClCompile>
     <ClCompile Include="ui\world_window.cpp">

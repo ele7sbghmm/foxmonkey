@@ -36,8 +36,10 @@ namespace
     bool g_MenuVisible = true;
     bool g_MenuWasVisible = true;
     bool g_ShowDemoWindow = false;
+    IDirect3DDevice8* g_Device = nullptr;
     Srr2ImGui::DrawCallback g_DrawCallback = nullptr;
     Srr2ImGui::DrawCallback g_OverlayCallback = nullptr;
+    Srr2ImGui::DrawCallback g_World3DCallback = nullptr;
 
     void ensure_cursor_visible() noexcept
     {
@@ -113,6 +115,7 @@ namespace
             return;
         }
 
+        g_Device = static_cast<IDirect3DDevice8*>(d3d_device);
         g_Initialized = true;
         if (g_MenuVisible)
         {
@@ -159,8 +162,6 @@ namespace
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        Srr2ImGui::Debug3D::Internal::ResetFrame();
-
         if (g_OverlayCallback != nullptr)
         {
             g_OverlayCallback();
@@ -174,19 +175,11 @@ namespace
         ImGui::EndFrame();
         ImGui::Render();
 
-        const bool has_debug3d = Srr2ImGui::Debug3D::Internal::HasPendingGeometry();
         ImDrawData* const draw_data = ImGui::GetDrawData();
         const bool has_imgui = (draw_data != nullptr && draw_data->TotalVtxCount > 0);
-        if ((has_debug3d || has_imgui) && SUCCEEDED(device->BeginScene()))
+        if (has_imgui && SUCCEEDED(device->BeginScene()))
         {
-            if (has_debug3d)
-            {
-                Srr2ImGui::Debug3D::Internal::Flush(device);
-            }
-            if (has_imgui)
-            {
-                ImGui_ImplDX8_RenderDrawData(draw_data);
-            }
+            ImGui_ImplDX8_RenderDrawData(draw_data);
             device->EndScene();
         }
 
@@ -206,6 +199,7 @@ namespace
         ImGui_ImplDX8_Shutdown();
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
+        g_Device = nullptr;
         g_Initialized = false;
     }
 
@@ -279,6 +273,31 @@ namespace Srr2ImGui
     void SetOverlayCallback(DrawCallback callback) noexcept
     {
         g_OverlayCallback = callback;
+    }
+
+    void SetWorld3DCallback(DrawCallback callback) noexcept
+    {
+        g_World3DCallback = callback;
+    }
+
+    void RenderWorldDebug3D() noexcept
+    {
+        if (!g_Initialized || g_Device == nullptr)
+        {
+            return;
+        }
+
+        Debug3D::Internal::ResetFrame();
+        if (g_World3DCallback == nullptr)
+        {
+            return;
+        }
+
+        g_World3DCallback();
+        if (Debug3D::Internal::HasPendingGeometry())
+        {
+            Debug3D::Internal::Flush(g_Device);
+        }
     }
 
     void Attach() noexcept
